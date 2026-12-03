@@ -1,0 +1,26 @@
+# data and outputs: stay on scratch, never in git
+data/
+results/
+figures/
+logs/
+*.parquet
+*.npy
+*.npz
+*.h5
+*.hdf5
+*.zarr/
+*.pkl
+*.mat
+*.mp4
+*.avi
+*.slp
+slurm-*.out
+# python and editor junk
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+# local config with paths
+config/paths.local.yaml

@@ -1,0 +1,588 @@
+{
+ "created": "2026-11-13 16:05:16",
+ "config": "hpc/config.json",
+ "variants": {
+  "ar2": {
+   "animals": [
+    "1162B",
+    "1185",
+    "29L",
+    "30R2",
+    "86L",
+    "87L2",
+    "927L",
+    "927R",
+    "933R"
+   ],
+   "P": 148,
+   "n_frames": 4286889,
+   "gb": 5.075676576
+  },
+  "ar0": {
+   "animals": [
+    "1162B",
+    "1185",
+    "29L",
+    "30R2",
+    "86L",
+    "87L2",
+    "927L",
+    "927R",
+    "933R"
+   ],
+   "P": 124,
+   "n_frames": 4286889,
+   "gb": 4.252593888
+  },
+  "ar0_drift": {
+   "animals": [
+    "1162B",
+    "1185",
+    "29L",
+    "30R2",
+    "86L",
+    "87L2",
+    "927L",
+    "927R",
+    "933R"
+   ],
+   "P": 124,
+   "n_frames": 4286889,
+   "gb": 4.252593888
+  },
+  "ar0_attention": {
+   "animals": [
+    "1162B",
+    "1185",
+    "29L",
+    "30R2",
+    "86L",
+    "87L2",
+    "927L",
+    "927R",
+    "933R"
+   ],
+   "P": 124,
+   "n_frames": 2297207,
+   "gb": 2.278829344
+  },
+  "ar0_gated": {
+   "animals": [
+    "1162B",
+    "1185",
+    "29L",
+    "30R2",
+    "86L",
+    "87L2",
+    "927L",
+    "927R",
+    "933R"
+   ],
+   "P": 229,
+   "n_frames": 4286889,
+   "gb": 7.853580648
+  }
+ },
+ "tasks": [
+  {
+   "variant": "ar2",
+   "K": 1,
+   "holdout": "full"
+  },
+  {
+   "variant": "ar2",
+   "K": 1,
+   "holdout": "1162B"
+  },
+  {
+   "variant": "ar2",
+   "K": 1,
+   "holdout": "1185"
+  },
+  {
+   "variant": "ar2",
+   "K": 1,
+   "holdout": "29L"
+  },
+  {
+   "variant": "ar2",
+   "K": 1,
+   "holdout": "30R2"
+  },
+  {
+   "variant": "ar2",
+   "K": 1,
+   "holdout": "86L"
+  },
+  {
+   "variant": "ar2",
+   "K": 1,
+   "holdout": "87L2"
+  },
+  {
+   "variant": "ar2",
+   "K": 1,
+   "holdout": "927L"
+  },
+  {
+   "variant": "ar2",
+   "K": 1,
+   "holdout": "927R"
+  },
+  {
+   "variant": "ar2",
+   "K": 1,
+   "holdout": "933R"
+  },
+  {
+   "variant": "ar2",
+   "K": 2,
+   "holdout": "full"
+  },
+  {
+   "variant": "ar2",
+   "K": 2,
+   "holdout": "1162B"
+  },
+  {
+   "variant": "ar2",
+   "K": 2,
+   "holdout": "1185"
+  },
+  {
+   "variant": "ar2",
+   "K": 2,
+   "holdout": "29L"
+  },
+  {
+   "variant": "ar2",
+   "K": 2,
+   "holdout": "30R2"
+  },
+  {
+   "variant": "ar2",
+   "K": 2,
+   "holdout": "86L"
+  },
+  {
+   "variant": "ar2",
+   "K": 2,
+   "holdout": "87L2"
+  },
+  {
+   "variant": "ar2",
+   "K": 2,
+   "holdout": "927L"
+  },
+  {
+   "variant": "ar2",
+   "K": 2,
+   "holdout": "927R"
+  },
+  {
+   "variant": "ar2",
+   "K": 2,
+   "holdout": "933R"
+  },
+  {
+   "variant": "ar0",
+   "K": 1,
+   "holdout": "full"
+  },
+  {
+   "variant": "ar0",
+   "K": 1,
+   "holdout": "1162B"
+  },
+  {
+   "variant": "ar0",
+   "K": 1,
+   "holdout": "1185"
+  },
+  {
+   "variant": "ar0",
+   "K": 1,
+   "holdout": "29L"
+  },
+  {
+   "variant": "ar0",
+   "K": 1,
+   "holdout": "30R2"
+  },
+  {
+   "variant": "ar0",
+   "K": 1,
+   "holdout": "86L"
+  },
+  {
+   "variant": "ar0",
+   "K": 1,
+   "holdout": "87L2"
+  },
+  {
+   "variant": "ar0",
+   "K": 1,
+   "holdout": "927L"
+  },
+  {
+   "variant": "ar0",
+   "K": 1,
+   "holdout": "927R"
+  },
+  {
+   "variant": "ar0",
+   "K": 1,
+   "holdout": "933R"
+  },
+  {
+   "variant": "ar0",
+   "K": 2,
+   "holdout": "full"
+  },
+  {
+   "variant": "ar0",
+   "K": 2,
+   "holdout": "1162B"
+  },
+  {
+   "variant": "ar0",
+   "K": 2,
+   "holdout": "1185"
+  },
+  {
+   "variant": "ar0",
+   "K": 2,
+   "holdout": "29L"
+  },
+  {
+   "variant": "ar0",
+   "K": 2,
+   "holdout": "30R2"
+  },
+  {
+   "variant": "ar0",
+   "K": 2,
+   "holdout": "86L"
+  },
+  {
+   "variant": "ar0",
+   "K": 2,
+   "holdout": "87L2"
+  },
+  {
+   "variant": "ar0",
+   "K": 2,
+   "holdout": "927L"
+  },
+  {
+   "variant": "ar0",
+   "K": 2,
+   "holdout": "927R"
+  },
+  {
+   "variant": "ar0",
+   "K": 2,
+   "holdout": "933R"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 1,
+   "holdout": "full"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 1,
+   "holdout": "1162B"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 1,
+   "holdout": "1185"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 1,
+   "holdout": "29L"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 1,
+   "holdout": "30R2"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 1,
+   "holdout": "86L"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 1,
+   "holdout": "87L2"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 1,
+   "holdout": "927L"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 1,
+   "holdout": "927R"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 1,
+   "holdout": "933R"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 2,
+   "holdout": "full"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 2,
+   "holdout": "1162B"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 2,
+   "holdout": "1185"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 2,
+   "holdout": "29L"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 2,
+   "holdout": "30R2"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 2,
+   "holdout": "86L"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 2,
+   "holdout": "87L2"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 2,
+   "holdout": "927L"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 2,
+   "holdout": "927R"
+  },
+  {
+   "variant": "ar0_drift",
+   "K": 2,
+   "holdout": "933R"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 1,
+   "holdout": "full"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 1,
+   "holdout": "1162B"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 1,
+   "holdout": "1185"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 1,
+   "holdout": "29L"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 1,
+   "holdout": "30R2"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 1,
+   "holdout": "86L"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 1,
+   "holdout": "87L2"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 1,
+   "holdout": "927L"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 1,
+   "holdout": "927R"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 1,
+   "holdout": "933R"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 2,
+   "holdout": "full"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 2,
+   "holdout": "1162B"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 2,
+   "holdout": "1185"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 2,
+   "holdout": "29L"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 2,
+   "holdout": "30R2"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 2,
+   "holdout": "86L"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 2,
+   "holdout": "87L2"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 2,
+   "holdout": "927L"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 2,
+   "holdout": "927R"
+  },
+  {
+   "variant": "ar0_attention",
+   "K": 2,
+   "holdout": "933R"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 1,
+   "holdout": "full"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 1,
+   "holdout": "1162B"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 1,
+   "holdout": "1185"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 1,
+   "holdout": "29L"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 1,
+   "holdout": "30R2"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 1,
+   "holdout": "86L"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 1,
+   "holdout": "87L2"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 1,
+   "holdout": "927L"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 1,
+   "holdout": "927R"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 1,
+   "holdout": "933R"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 2,
+   "holdout": "full"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 2,
+   "holdout": "1162B"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 2,
+   "holdout": "1185"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 2,
+   "holdout": "29L"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 2,
+   "holdout": "30R2"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 2,
+   "holdout": "86L"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 2,
+   "holdout": "87L2"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 2,
+   "holdout": "927L"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 2,
+   "holdout": "927R"
+  },
+  {
+   "variant": "ar0_gated",
+   "K": 2,
+   "holdout": "933R"
+  }
+ ]
+}

@@ -1,0 +1,273 @@
+{
+ "project_root": "/scratch/gpfs/AFALKNER/jmig/glmhmm",
+ "data": {
+  "full_data": "data/multifiber.pickle",
+  "features": "data/features.pickle",
+  "labels": "data/sniffing_labels.pickle"
+ },
+ "animals": {
+  "EXP": [
+   "3095",
+   "3096",
+   "3097",
+   "4013",
+   "4014",
+   "4015",
+   "4016",
+   "91R2",
+   "30L",
+   "30B",
+   "31R2",
+   "29L2"
+  ],
+  "OBS": [
+   "30R2",
+   "29L",
+   "86L",
+   "87L2",
+   "927R",
+   "927L",
+   "933R",
+   "1185",
+   "1162B"
+  ],
+  "NON": [
+   "87R2",
+   "87L",
+   "87B",
+   "86L2",
+   "583L2",
+   "583B",
+   "1162L2",
+   "1162R"
+  ]
+ },
+ "session_filter": {
+  "group": "OBS",
+  "exclude_days": [
+   9
+  ],
+  "cond_tokens": [
+   "obs"
+  ]
+ },
+ "regions": [
+  "VMH (E)",
+  "VMH (I)",
+  "PMv (E)",
+  "PMv (I)",
+  "vLS (I)",
+  "PrL (E)",
+  "PrL (I)",
+  "NAc (DA)"
+ ],
+ "_comment_variants": "Each variant is a DesignConfig. They answer different questions, not robustness checks of one another: ar2 vs ar0 trades drift protection against swamping the kinematic filters; attention restricts states to encoding regimes within engagement rather than engagement regimes that gate encoding; drift adds the slow time basis for unstable dF/F.",
+ "variants": {
+  "ar0": {
+   "fs": 40.0,
+   "n_basis": 5,
+   "n_ar": 0,
+   "scaling": "zscore",
+   "n_drift_basis": 0,
+   "label_align": "tail",
+   "max_label_excess": 6000,
+   "standardize_X": false,
+   "standardize_Y": true,
+   "min_attack_bouts": 5,
+   "behavior_encoding": "groups",
+   "drop_integrated_features": false
+  },
+  "ar0_deb": {
+   "fs": 40.0,
+   "n_basis": 5,
+   "n_ar": 0,
+   "scaling": "zscore",
+   "n_drift_basis": 0,
+   "min_state_frames": 8,
+   "label_align": "tail",
+   "max_label_excess": 6000,
+   "standardize_X": false,
+   "standardize_Y": true,
+   "min_attack_bouts": 5,
+   "behavior_encoding": "groups",
+   "drop_integrated_features": false
+  },
+"ar0_deb_trans": {
+   "fs": 40.0,
+   "n_basis": 5,
+   "n_ar": 0,
+   "scaling": "zscore",
+   "n_drift_basis": 0,
+   "min_state_frames": 8,
+   "behavior_transitions": true,
+   "behavior_n_basis": 2,
+   "label_align": "tail",
+   "max_label_excess": 6000,
+   "standardize_X": false,
+   "standardize_Y": true,
+   "min_attack_bouts": 5,
+   "behavior_encoding": "groups",
+   "drop_integrated_features": false
+  },
+"ar0_deb_trans_drift": {
+   "fs": 40.0,
+   "n_basis": 5,
+   "n_ar": 0,
+   "scaling": "robust",
+   "n_drift_basis": 10,
+    "drift_knot_s": 45.0,
+   "min_state_frames": 8,
+   "behavior_transitions": true,
+   "behavior_n_basis": 2,
+   "label_align": "tail",
+   "max_label_excess": 6000,
+   "standardize_X": false,
+   "standardize_Y": true,
+   "min_attack_bouts": 5,
+   "behavior_encoding": "groups",
+   "drop_integrated_features": false
+  },
+  "ar0_drift": {
+   "fs": 40.0,
+   "n_basis": 5,
+   "n_ar": 0,
+   "scaling": "robust",
+   "n_drift_basis": 10,
+   "drift_knot_s": 45.0,
+   "label_align": "tail",
+   "max_label_excess": 6000,
+   "_note": "drift residualized out of X and Y per session, not added as model columns",
+   "standardize_X": false,
+   "standardize_Y": true,
+   "min_attack_bouts": 5,
+   "behavior_encoding": "groups",
+   "drop_integrated_features": false
+  },
+  "ar0_attention": {
+   "fs": 40.0,
+   "n_basis": 5,
+   "n_ar": 0,
+   "scaling": "zscore",
+   "n_drift_basis": 0,
+   "label_align": "tail",
+   "max_label_excess": 6000,
+   "restrict_to_label": 4,
+   "standardize_X": false,
+   "standardize_Y": true,
+   "min_attack_bouts": 5,
+   "behavior_encoding": "groups",
+   "drop_integrated_features": false
+  },
+  "ar0_gated": {
+   "fs": 40.0,
+   "n_basis": 5,
+   "n_ar": 0,
+   "scaling": "zscore",
+   "n_drift_basis": 0,
+   "label_align": "tail",
+   "max_label_excess": 6000,
+   "gate_by_attention": "stimulus",
+   "_note": "attention x demonstrator-feature interactions; unique variance for the gated group answers whether demonstrator features predict the signal specifically while the observer is watching",
+   "standardize_X": false,
+   "standardize_Y": true,
+   "min_attack_bouts": 5,
+   "behavior_encoding": "groups",
+   "drop_integrated_features": false
+  },
+  "ar0_sesscov": {
+   "fs": 40.0,
+   "n_basis": 5,
+   "n_ar": 0,
+   "scaling": "zscore",
+   "n_drift_basis": 0,
+   "label_align": "tail",
+   "max_label_excess": 6000,
+   "session_covariates": [
+    "proximity",
+    "dyad2observer min"
+   ],
+   "_note": "per-session median of each listed feature as a constant column, group \"session\"; tests whether between-session context explains anything",
+   "standardize_X": false,
+   "standardize_Y": true,
+   "min_attack_bouts": 5,
+   "behavior_encoding": "groups",
+   "drop_integrated_features": false
+  },
+  "ar0_drift_gated": {
+   "fs": 40.0,
+   "n_basis": 5,
+   "n_ar": 0,
+   "scaling": "robust",
+   "n_drift_basis": 10,
+   "drift_knot_s": 45.0,
+   "label_align": "tail",
+   "max_label_excess": 6000,
+   "standardize_X": false,
+   "standardize_Y": true,
+   "min_attack_bouts": 5,
+   "behavior_encoding": "groups",
+   "gate_by_attention": "stimulus",
+   "_note": "drift residualisation + attention gating; fourth cell of the drift x gating comparison",
+   "drop_integrated_features": false
+  }
+ },
+ "fit": {
+  "Ks": [
+   1
+  ],
+  "ridge": 10.0,
+  "n_restarts": 5,
+  "max_iter": 200,
+  "tol": 1e-05,
+  "sticky": 0.0,
+  "seed": 20261104
+ },
+ "analyses": {
+  "_comment": "Stage 4. K selection is settled, so these are all K=1. partition and shuffle run on every variant; the methods questions (hier, enet, peranimal, pooling) run on primary_variant only, since running them on all four multiplies cost for comparisons that would not change the conclusion.",
+  "primary_variant": "ar0",
+  "n_shuffle": 10,
+  "hier_taus": [
+   100000.0,
+   10000.0,
+   1000.0,
+   100.0
+  ],
+  "l1_ratio": 0.5,
+  "l1_alphas": [
+   0.0001,
+   0.001,
+   0.01,
+   0.03,
+   0.1
+  ],
+  "max_sessions_per_animal": 8,
+  "ranks": [
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   8
+  ]
+ },
+ "knot_sweep": {
+  "_comment": "Drift knot-spacing sweep. knots_s of 0 means no drift basis (baseline). n_drift_basis is derived as session_seconds/knot + 1. Watch event_ramp and event_kernel_norm: a drift basis that absorbs the attack response raises R^2 while destroying what is being measured.",
+  "variant": "ar0_drift",
+  "knots_s": [
+   0,
+   45,
+   30,
+   20,
+   15,
+   10,
+   7
+  ],
+  "session_seconds": 540.0,
+  "diagnostic_regions": [
+   "PrL (I)",
+   "VMH (E)",
+   "NAc (DA)"
+  ]
+ }
+}

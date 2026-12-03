@@ -1,0 +1,166 @@
+{
+ "created": "2026-11-20 12:16:34",
+ "tasks": [
+  {
+   "kind": "partition",
+   "variant": "ar0"
+  },
+  {
+   "kind": "partition",
+   "variant": "ar0_attention"
+  },
+  {
+   "kind": "partition",
+   "variant": "ar0_deb"
+  },
+  {
+   "kind": "partition",
+   "variant": "ar0_deb_trans"
+  },
+  {
+   "kind": "partition",
+   "variant": "ar0_deb_trans_drift"
+  },
+  {
+   "kind": "partition",
+   "variant": "ar0_drift"
+  },
+  {
+   "kind": "partition",
+   "variant": "ar0_drift_gated"
+  },
+  {
+   "kind": "partition",
+   "variant": "ar0_gated"
+  },
+  {
+   "kind": "partition",
+   "variant": "ar0_sesscov"
+  },
+  {
+   "kind": "shuffle",
+   "variant": "ar0",
+   "n_shuffle": 10
+  },
+  {
+   "kind": "shuffle",
+   "variant": "ar0_attention",
+   "n_shuffle": 10
+  },
+  {
+   "kind": "shuffle",
+   "variant": "ar0_deb",
+   "n_shuffle": 10
+  },
+  {
+   "kind": "shuffle",
+   "variant": "ar0_deb_trans",
+   "n_shuffle": 10
+  },
+  {
+   "kind": "shuffle",
+   "variant": "ar0_deb_trans_drift",
+   "n_shuffle": 10
+  },
+  {
+   "kind": "shuffle",
+   "variant": "ar0_drift",
+   "n_shuffle": 10
+  },
+  {
+   "kind": "shuffle",
+   "variant": "ar0_drift_gated",
+   "n_shuffle": 10
+  },
+  {
+   "kind": "shuffle",
+   "variant": "ar0_gated",
+   "n_shuffle": 10
+  },
+  {
+   "kind": "shuffle",
+   "variant": "ar0_sesscov",
+   "n_shuffle": 10
+  },
+  {
+   "kind": "ceiling",
+   "variant": "ar0"
+  },
+  {
+   "kind": "hier",
+   "variant": "ar0",
+   "tau": 100000.0
+  },
+  {
+   "kind": "hier",
+   "variant": "ar0",
+   "tau": 10000.0
+  },
+  {
+   "kind": "hier",
+   "variant": "ar0",
+   "tau": 1000.0
+  },
+  {
+   "kind": "hier",
+   "variant": "ar0",
+   "tau": 100.0
+  },
+  {
+   "kind": "enet",
+   "variant": "ar0",
+   "l1_ratio": 0.5,
+   "l1_alphas": [
+    0.0001,
+    0.001,
+    0.01,
+    0.03,
+    0.1
+   ]
+  },
+  {
+   "kind": "rank",
+   "variant": "ar0",
+   "rank": 1
+  },
+  {
+   "kind": "rank",
+   "variant": "ar0",
+   "rank": 2
+  },
+  {
+   "kind": "rank",
+   "variant": "ar0",
+   "rank": 3
+  },
+  {
+   "kind": "rank",
+   "variant": "ar0",
+   "rank": 4
+  },
+  {
+   "kind": "rank",
+   "variant": "ar0",
+   "rank": 5
+  },
+  {
+   "kind": "rank",
+   "variant": "ar0",
+   "rank": 6
+  },
+  {
+   "kind": "rank",
+   "variant": "ar0",
+   "rank": 8
+  },
+  {
+   "kind": "peranimal",
+   "variant": "ar0"
+  },
+  {
+   "kind": "pooling",
+   "variant": "ar0",
+   "max_sessions_per_animal": 8
+  }
+ ]
+}
