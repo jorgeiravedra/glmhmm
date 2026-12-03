@@ -1,5 +1,4 @@
-"""glmhmm -- switching linear-Gaussian regression (input-driven HMM) for
-multi-fiber photometry.
+"""Switching linear-Gaussian regression (input-driven HMM) for multi-fiber photometry.
 
 Falkner lab / observational aggression. Fits
 
@@ -23,40 +22,104 @@ Typical use
 
 K=1 reduces exactly to ridge regression and is the mandatory baseline.
 
-env: postdoc-env (Windows). numpy, scipy, pandas, scikit-learn, matplotlib.
+env: conda env `glmhmm` (environment.yml; Della). numpy, scipy, pandas,
+scikit-learn, matplotlib. Not pip-installed: put the project root on
+sys.path / PYTHONPATH.
 """
-from .config import (DesignConfig, FitConfig, BEHAVIOR_GROUPS, OTHER_GROUP,
-                     BEHAVIOR_REFERENCE, OKABE_ITO, set_nature_rc)
-from .data import (parse_session, audit_lengths, audit_alignment, effective_n,
-                   audit_effective_n, audit_session_displacement, behavior_onehot, behavior_binary, debounce_labels, feature_group, align_labels,
-                   SessionSet, build_sessionset)
-from .model import SwitchingGLM
-from .evaluate import (fit_loao, select_K, state_behavior_correspondence,
-                       state_summary, weight_table, shuffle_control,
-                       variance_partition, weight_sharing_test, fit_loso_within_animal,
-                       fit_per_animal, animal_weight_similarity,
-                       pooling_comparison,
-                       scaling_stability,
-                       states_are_variance_regimes)
-from .plotting import (plot_K_selection, plot_state_raster, plot_weight_matrix,
-                       plot_state_behavior, plot_loao_r2, savefig)
+
 from . import demo
+from .config import (
+    BEHAVIOR_GROUPS,
+    BEHAVIOR_REFERENCE,
+    OKABE_ITO,
+    OTHER_GROUP,
+    DesignConfig,
+    FitConfig,
+    set_nature_rc,
+)
+from .data import (
+    SessionSet,
+    align_labels,
+    audit_alignment,
+    audit_effective_n,
+    audit_lengths,
+    audit_session_displacement,
+    behavior_binary,
+    behavior_onehot,
+    build_sessionset,
+    debounce_labels,
+    effective_n,
+    feature_group,
+    parse_session,
+)
+from .evaluate import (
+    animal_weight_similarity,
+    fit_loao,
+    fit_loso_within_animal,
+    fit_per_animal,
+    pooling_comparison,
+    scaling_stability,
+    select_K,
+    shuffle_control,
+    state_behavior_correspondence,
+    state_summary,
+    states_are_variance_regimes,
+    variance_partition,
+    weight_sharing_test,
+    weight_table,
+)
+from .model import SwitchingGLM
+from .plotting import (
+    plot_K_selection,
+    plot_loao_r2,
+    plot_state_behavior,
+    plot_state_raster,
+    plot_weight_matrix,
+    savefig,
+)
 
 __all__ = [
-    'DesignConfig', 'FitConfig', 'BEHAVIOR_GROUPS', 'OTHER_GROUP',
-    'BEHAVIOR_REFERENCE', 'OKABE_ITO', 'set_nature_rc',
-    'parse_session', 'audit_lengths', 'audit_alignment', 'effective_n',
-    'audit_effective_n', 'audit_session_displacement',
-    'behavior_onehot', 'behavior_binary', 'debounce_labels', 'feature_group',
-    'align_labels',
-    'SessionSet', 'build_sessionset', 'SwitchingGLM',
-    'fit_loao', 'select_K', 'state_behavior_correspondence', 'state_summary',
-    'weight_table', 'shuffle_control', 'variance_partition', 'weight_sharing_test',
-    'fit_loso_within_animal', 'fit_per_animal',
-    'animal_weight_similarity', 'pooling_comparison',
-    'scaling_stability',
-    'states_are_variance_regimes',
-    'plot_K_selection', 'plot_state_raster', 'plot_weight_matrix',
-    'plot_state_behavior', 'plot_loao_r2', 'savefig', 'demo',
+    "BEHAVIOR_GROUPS",
+    "BEHAVIOR_REFERENCE",
+    "OKABE_ITO",
+    "OTHER_GROUP",
+    "DesignConfig",
+    "FitConfig",
+    "SessionSet",
+    "SwitchingGLM",
+    "align_labels",
+    "animal_weight_similarity",
+    "audit_alignment",
+    "audit_effective_n",
+    "audit_lengths",
+    "audit_session_displacement",
+    "behavior_binary",
+    "behavior_onehot",
+    "build_sessionset",
+    "debounce_labels",
+    "demo",
+    "effective_n",
+    "feature_group",
+    "fit_loao",
+    "fit_loso_within_animal",
+    "fit_per_animal",
+    "parse_session",
+    "plot_K_selection",
+    "plot_loao_r2",
+    "plot_state_behavior",
+    "plot_state_raster",
+    "plot_weight_matrix",
+    "pooling_comparison",
+    "savefig",
+    "scaling_stability",
+    "select_K",
+    "set_nature_rc",
+    "shuffle_control",
+    "state_behavior_correspondence",
+    "state_summary",
+    "states_are_variance_regimes",
+    "variance_partition",
+    "weight_sharing_test",
+    "weight_table",
 ]
-__version__ = '0.1.0'
+__version__ = "0.1.0"

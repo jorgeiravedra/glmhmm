@@ -23,6 +23,7 @@ because a drift basis that eats the attack response is not an improvement.
 Each task writes work/knots/<name>.pkl with the LOAO table, the per-feature
 kernel diagnostics, and the ramp counts.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -48,38 +49,43 @@ def edge_table(ss, dcfg, model, region: str, state: int = 0) -> pd.DataFrame:
     shape is arbitrary; a ramp with a large norm is real slow structure.
     """
     from glmhmm.data import raised_cosine_basis
+
     B, lags = raised_cosine_basis(dcfg)
     t = lags / dcfg.fs
     ri = ss.regions.index(region)
     rows = []
-    for f in sorted({n.split('|')[0] for n in ss.feature_names if '|b' in n}):
-        j = [i for i, n in enumerate(ss.feature_names)
-             if n.startswith(f + '|b')]
+    for f in sorted({n.split("|")[0] for n in ss.feature_names if "|b" in n}):
+        j = [i for i, n in enumerate(ss.feature_names) if n.startswith(f + "|b")]
         if len(j) != dcfg.n_basis:
             continue
         k = B @ model.W[state, ri, j]
         a = np.abs(k)
         mx = float(a.max()) + 1e-12
-        rows.append(dict(feature=f, region=region,
-                         peak_s=float(t[int(np.argmax(a))]),
-                         edge_hi=float(a[-1] / mx),
-                         edge_lo=float(a[0] / mx),
-                         kernel_norm=float(np.linalg.norm(k))))
+        rows.append(
+            dict(
+                feature=f,
+                region=region,
+                peak_s=float(t[int(np.argmax(a))]),
+                edge_hi=float(a[-1] / mx),
+                edge_lo=float(a[0] / mx),
+                kernel_norm=float(np.linalg.norm(k)),
+            )
+        )
     d = pd.DataFrame(rows)
     if len(d):
-        d['ramp'] = (d.edge_hi > 0.9) | (d.edge_lo > 0.9)
+        d["ramp"] = (d.edge_hi > 0.9) | (d.edge_lo > 0.9)
     return d
 
 
 # ---------------------------------------------------------------- manifest --
 def build_manifest(cfg: dict) -> list[dict]:
-    sw = cfg.get('knot_sweep', {})
-    variant = sw.get('variant', 'ar0_drift')
-    session_s = float(sw.get('session_seconds', 540.0))
+    sw = cfg.get("knot_sweep", {})
+    variant = sw.get("variant", "ar0_drift")
+    session_s = float(sw.get("session_seconds", 540.0))
     tasks = []
-    for knot in sw.get('knots_s', [0, 45, 30, 20, 15, 10]):
+    for knot in sw.get("knots_s", [0, 45, 30, 20, 15, 10]):
         knot = float(knot)
-        if knot <= 0:                      # 0 = no drift basis, the baseline
+        if knot <= 0:  # 0 = no drift basis, the baseline
             tasks.append(dict(variant=variant, knot_s=0.0, n_basis_drift=0))
         else:
             n = max(int(round(session_s / knot)) + 1, 2)
@@ -88,173 +94,214 @@ def build_manifest(cfg: dict) -> list[dict]:
 
 
 def task_name(t: dict) -> str:
-    return (f"knots_{t['variant']}_"
-            + ('none' if t['knot_s'] <= 0 else f"{t['knot_s']:g}s"))
+    return f"knots_{t['variant']}_" + ("none" if t["knot_s"] <= 0 else f"{t['knot_s']:g}s")
 
 
 # -------------------------------------------------------------------- run --
 def run_task(t: dict, cfg: dict, root: Path) -> dict:
-    from glmhmm import (DesignConfig, FitConfig, SwitchingGLM,
-                        build_sessionset, fit_loao, parse_session,
-                        variance_partition)
+    from glmhmm import (
+        DesignConfig,
+        FitConfig,
+        SwitchingGLM,
+        build_sessionset,
+        fit_loao,
+        parse_session,
+        variance_partition,
+    )
 
-    with open(root / cfg['data']['full_data'], 'rb') as f:
+    with open(root / cfg["data"]["full_data"], "rb") as f:
         full_data = {k.strip(): v for k, v in pickle.load(f).items()}
-    with open(root / cfg['data']['features'], 'rb') as f:
+    with open(root / cfg["data"]["features"], "rb") as f:
         features = {k.strip(): v for k, v in pickle.load(f).items()}
-    with open(root / cfg['data']['labels'], 'rb') as f:
+    with open(root / cfg["data"]["labels"], "rb") as f:
         labels = {k.strip(): v for k, v in pickle.load(f).items()}
-    goa = {a: g for g, l in cfg['animals'].items() for a in l}
-    sf = cfg['session_filter']
-    keys = [k for k in sorted(set(full_data) & set(features))
-            if (m := parse_session(k, goa))
-            and m['group'] == sf['group']
-            and m['day'] not in set(sf['exclude_days'])
-            and m['cond_norm'] in set(sf['cond_tokens'])]
+    goa = {a: g for g, members in cfg["animals"].items() for a in members}
+    sf = cfg["session_filter"]
+    keys = [
+        k
+        for k in sorted(set(full_data) & set(features))
+        if (m := parse_session(k, goa))
+        and m["group"] == sf["group"]
+        and m["day"] not in set(sf["exclude_days"])
+        and m["cond_norm"] in set(sf["cond_tokens"])
+    ]
 
-    spec = {k: v for k, v in cfg['variants'][t['variant']].items()
-            if not k.startswith('_')}
-    restrict = spec.pop('restrict_to_label', None)
-    spec['n_drift_basis'] = int(t['n_basis_drift'])
-    if t['knot_s'] > 0:
-        spec['drift_knot_s'] = float(t['knot_s'])
+    spec = {k: v for k, v in cfg["variants"][t["variant"]].items() if not k.startswith("_")}
+    restrict = spec.pop("restrict_to_label", None)
+    spec["n_drift_basis"] = int(t["n_basis_drift"])
+    if t["knot_s"] > 0:
+        spec["drift_knot_s"] = float(t["knot_s"])
     dcfg = DesignConfig(**spec)
 
-    ss = build_sessionset(keys, full_data, features, labels, cfg['regions'],
-                          dcfg, goa, restrict_to_label=restrict, verbose=True)
+    ss = build_sessionset(
+        keys,
+        full_data,
+        features,
+        labels,
+        cfg["regions"],
+        dcfg,
+        goa,
+        restrict_to_label=restrict,
+        verbose=True,
+    )
     if ss is None:
-        return dict(task=t, error='no sessions retained')
+        return dict(task=t, error="no sessions retained")
 
-    fc = FitConfig(n_states=1, ridge=cfg['fit']['ridge'],
-                   n_restarts=cfg['fit']['n_restarts'],
-                   max_iter=cfg['fit']['max_iter'], seed=cfg['fit']['seed'])
+    fc = FitConfig(
+        n_states=1,
+        ridge=cfg["fit"]["ridge"],
+        n_restarts=cfg["fit"]["n_restarts"],
+        max_iter=cfg["fit"]["max_iter"],
+        seed=cfg["fit"]["seed"],
+    )
 
     loao = fit_loao(ss, fc, verbose=False)
     m = SwitchingGLM(fc).fit(ss)
 
-    regions = cfg.get('knot_sweep', {}).get(
-        'diagnostic_regions', [cfg['regions'][0]])
-    edges = pd.concat([edge_table(ss, dcfg, m, r) for r in regions],
-                      ignore_index=True)
+    regions = cfg.get("knot_sweep", {}).get("diagnostic_regions", [cfg["regions"][0]])
+    edges = pd.concat([edge_table(ss, dcfg, m, r) for r in regions], ignore_index=True)
 
-    r2c = [c for c in loao.columns if c.startswith('r2_input[')]
-    rec = dict(task=t, knot_s=float(t['knot_s']),
-               n_basis_drift=int(t['n_basis_drift']),
-               n_predictors=int(ss.X.shape[1]), n_frames=int(len(ss.X)),
-               n_sessions=ss.n_sessions, n_animals=ss.n_animals,
-               loao=loao, edges=edges,
-               r2_median=float(loao[r2c].median().median()),
-               ll_per_frame=float(loao.ll_per_frame.median()),
-               n_ramp=int(edges.ramp.sum()), n_features=int(len(edges)),
-               frac_ramp=float(edges.ramp.mean()))
+    r2c = [c for c in loao.columns if c.startswith("r2_input[")]
+    rec = dict(
+        task=t,
+        knot_s=float(t["knot_s"]),
+        n_basis_drift=int(t["n_basis_drift"]),
+        n_predictors=int(ss.X.shape[1]),
+        n_frames=int(len(ss.X)),
+        n_sessions=ss.n_sessions,
+        n_animals=ss.n_animals,
+        loao=loao,
+        edges=edges,
+        r2_median=float(loao[r2c].median().median()),
+        ll_per_frame=float(loao.ll_per_frame.median()),
+        n_ramp=int(edges.ramp.sum()),
+        n_features=int(len(edges)),
+        frac_ramp=float(edges.ramp.mean()),
+    )
     # Event block watched separately: a drift basis that absorbs the attack
     # response raises R^2 while destroying the thing being measured.
-    ev = edges[edges.feature.str.startswith('attack')]
-    rec['event_ramp'] = int(ev.ramp.sum()) if len(ev) else 0
-    rec['event_kernel_norm'] = float(ev.kernel_norm.mean()) if len(ev) else np.nan
-    rec['variance_partition'] = variance_partition(ss, fc, verbose=False)
+    ev = edges[edges.feature.str.startswith("attack")]
+    rec["event_ramp"] = int(ev.ramp.sum()) if len(ev) else 0
+    rec["event_kernel_norm"] = float(ev.kernel_norm.mean()) if len(ev) else np.nan
+    rec["variance_partition"] = variance_partition(ss, fc, verbose=False)
     return rec
 
 
-def main() -> int:
+def main() -> int:  # noqa: C901
     ap = argparse.ArgumentParser()
-    ap.add_argument('--config', required=True, type=Path)
-    ap.add_argument('--build-manifest', action='store_true')
-    ap.add_argument('--collect', action='store_true')
-    ap.add_argument('--task-id', type=int, default=-1)
-    ap.add_argument('--overwrite', action='store_true')
+    ap.add_argument("--config", required=True, type=Path)
+    ap.add_argument("--build-manifest", action="store_true")
+    ap.add_argument("--collect", action="store_true")
+    ap.add_argument("--task-id", type=int, default=-1)
+    ap.add_argument("--overwrite", action="store_true")
     a = ap.parse_args()
 
     with open(a.config) as f:
         cfg = json.load(f)
-    root = Path(cfg['project_root'])
+    root = Path(cfg["project_root"])
     sys.path.insert(0, str(root))
-    out_dir = root / 'work' / 'knots'
+    out_dir = root / "work" / "knots"
     out_dir.mkdir(parents=True, exist_ok=True)
-    man = root / 'work' / 'knot_manifest.json'
+    man = root / "work" / "knot_manifest.json"
 
     if a.build_manifest:
         tasks = build_manifest(cfg)
-        with open(man, 'w') as f:
-            json.dump(dict(created=time.strftime('%Y-%m-%d %H:%M:%S'),
-                           tasks=tasks), f, indent=1)
+        with open(man, "w") as f:
+            json.dump(dict(created=time.strftime("%Y-%m-%d %H:%M:%S"), tasks=tasks), f, indent=1)
         for i, t in enumerate(tasks):
-            print(f'  [{i}] {task_name(t)}  '
-                  f'n_drift_basis={t["n_basis_drift"]}')
-        print(f'\nsbatch --array=0-{len(tasks) - 1}%12 hpc/knot_sweep.slurm')
+            print(f"  [{i}] {task_name(t)}  n_drift_basis={t['n_basis_drift']}")
+        print(f"\nsbatch --array=0-{len(tasks) - 1}%12 hpc/knot_sweep.slurm")
         return 0
 
     if a.collect:
         with open(man) as f:
-            tasks = json.load(f)['tasks']
+            tasks = json.load(f)["tasks"]
         bundle, rows, missing = {}, [], []
         for t in tasks:
-            p = out_dir / f'{task_name(t)}.pkl'
+            p = out_dir / f"{task_name(t)}.pkl"
             if not p.exists():
                 missing.append(task_name(t))
                 continue
-            with open(p, 'rb') as f:
+            with open(p, "rb") as f:
                 rec = pickle.load(f)
             bundle[task_name(t)] = rec
-            if 'error' in rec:
+            if "error" in rec:
                 continue
-            rows.append({k: rec[k] for k in
-                         ('knot_s', 'n_basis_drift', 'n_predictors',
-                          'n_sessions', 'r2_median', 'll_per_frame',
-                          'n_ramp', 'n_features', 'frac_ramp', 'event_ramp',
-                          'event_kernel_norm')})
-        summ = pd.DataFrame(rows).sort_values('knot_s')
-        res = root / 'results'
+            rows.append(
+                {
+                    k: rec[k]
+                    for k in (
+                        "knot_s",
+                        "n_basis_drift",
+                        "n_predictors",
+                        "n_sessions",
+                        "r2_median",
+                        "ll_per_frame",
+                        "n_ramp",
+                        "n_features",
+                        "frac_ramp",
+                        "event_ramp",
+                        "event_kernel_norm",
+                    )
+                }
+            )
+        summ = pd.DataFrame(rows).sort_values("knot_s")
+        res = root / "results"
         res.mkdir(exist_ok=True)
-        summ.to_csv(res / 'knot_sweep.csv', index=False)
+        summ.to_csv(res / "knot_sweep.csv", index=False)
         for name, rec in bundle.items():
-            if 'edges' in rec:
-                rec['edges'].to_csv(res / f'{name}_edges.csv', index=False)
-        with open(res / 'knot_sweep.pkl', 'wb') as f:
+            if "edges" in rec:
+                rec["edges"].to_csv(res / f"{name}_edges.csv", index=False)
+        with open(res / "knot_sweep.pkl", "wb") as f:
             pickle.dump(bundle, f, protocol=5)
         print(summ.round(4).to_string(index=False))
         if missing:
-            print('\nmissing:', missing)
-        print('\nRead n_ramp against r2_median. Tighter knots that lower the '
-              'ramp count\nAND hold R^2 are capturing bout-scale structure. '
-              'A rise in event_ramp or a\nfall in event_kernel_norm means the '
-              'drift basis is eating the attack\nresponse, which invalidates '
-              'the gain.')
+            print("\nmissing:", missing)
+        print(
+            "\nRead n_ramp against r2_median. Tighter knots that lower the "
+            "ramp count\nAND hold R^2 are capturing bout-scale structure. "
+            "A rise in event_ramp or a\nfall in event_kernel_norm means the "
+            "drift basis is eating the attack\nresponse, which invalidates "
+            "the gain."
+        )
         return 0
 
     tid = a.task_id
     if tid < 0:
-        tid = int(os.environ.get('SLURM_ARRAY_TASK_ID', -1))
+        tid = int(os.environ.get("SLURM_ARRAY_TASK_ID", -1))
     if tid < 0:
-        print('ERROR: no task id', file=sys.stderr)
+        print("ERROR: no task id", file=sys.stderr)
         return 2
     with open(man) as f:
-        tasks = json.load(f)['tasks']
+        tasks = json.load(f)["tasks"]
     if tid >= len(tasks):
-        print(f'ERROR: task {tid} >= {len(tasks)}', file=sys.stderr)
+        print(f"ERROR: task {tid} >= {len(tasks)}", file=sys.stderr)
         return 2
     t = tasks[tid]
     name = task_name(t)
-    out = out_dir / f'{name}.pkl'
+    out = out_dir / f"{name}.pkl"
     if out.exists() and not a.overwrite:
-        print(f'{name} exists; skipping')
+        print(f"{name} exists; skipping")
         return 0
 
-    print(f'task {tid}: {name}', flush=True)
+    print(f"task {tid}: {name}", flush=True)
     t0 = time.time()
     rec = run_task(t, cfg, root)
-    rec['wall_s'] = time.time() - t0
-    tmp = out.with_suffix('.pkl.tmp')
-    with open(tmp, 'wb') as f:
+    rec["wall_s"] = time.time() - t0
+    tmp = out.with_suffix(".pkl.tmp")
+    with open(tmp, "wb") as f:
         pickle.dump(rec, f, protocol=5)
     tmp.replace(out)
-    if 'error' not in rec:
-        print(f'  P={rec["n_predictors"]}  R2={rec["r2_median"]:+.4f}  '
-              f'ramps={rec["n_ramp"]}/{rec["n_features"]}  '
-              f'event_ramp={rec["event_ramp"]}  '
-              f'({rec["wall_s"]:.0f}s)', flush=True)
+    if "error" not in rec:
+        print(
+            f"  P={rec['n_predictors']}  R2={rec['r2_median']:+.4f}  "
+            f"ramps={rec['n_ramp']}/{rec['n_features']}  "
+            f"event_ramp={rec['event_ramp']}  "
+            f"({rec['wall_s']:.0f}s)",
+            flush=True,
+        )
     return 0
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     raise SystemExit(main())

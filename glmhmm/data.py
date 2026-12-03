@@ -1,19 +1,19 @@
 """Session parsing, pre-fit audits, and pooled design-matrix construction."""
+
 from __future__ import annotations
 
 import re
 import warnings
-from dataclasses import replace
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
 
-from .config import (DesignConfig, BEHAVIOR_GROUPS, OTHER_GROUP,
-                     BEHAVIOR_REFERENCE, ATTENTION_LABEL)
+from .config import ATTENTION_LABEL, BEHAVIOR_GROUPS, BEHAVIOR_REFERENCE, OTHER_GROUP, DesignConfig
 
 SESSION_RE = re.compile(
-    r'^(?P<animal>[^_]+)_[dD](?P<day>\d+)_(?P<cond>[A-Za-z0-9\-]+)_[tT](?P<trial>\d+)$')
+    r"^(?P<animal>[^_]+)_[dD](?P<day>\d+)_(?P<cond>[A-Za-z0-9\-]+)_[tT](?P<trial>\d+)$"
+)
 
 
 def parse_session(key: str, group_of_animal: dict | None = None) -> dict | None:
@@ -28,15 +28,20 @@ def parse_session(key: str, group_of_animal: dict | None = None) -> dict | None:
     if m is None:
         return None
     d = m.groupdict()
-    return dict(session=key.strip(), animal=d['animal'], day=int(d['day']),
-                cond=d['cond'], cond_norm=d['cond'].lower(),
-                trial=int(d['trial']),
-                group=(group_of_animal or {}).get(d['animal'], 'UNKNOWN'))
+    return dict(
+        session=key.strip(),
+        animal=d["animal"],
+        day=int(d["day"]),
+        cond=d["cond"],
+        cond_norm=d["cond"].lower(),
+        trial=int(d["trial"]),
+        group=(group_of_animal or {}).get(d["animal"], "UNKNOWN"),
+    )
 
 
 # =========================================================== pre-fit audits ==
 def effective_n(x: np.ndarray, fs: float, max_lag_s: float = 30.0) -> float:
-    """n / (1 + 2*sum_k rho_k), summed to the first zero crossing.
+    """N / (1 + 2*sum_k rho_k), summed to the first zero crossing.
 
     The number that decides whether a design of width P is estimable at all.
     For heavily smoothed kinematics this can be two orders of magnitude below
@@ -52,13 +57,13 @@ def effective_n(x: np.ndarray, fs: float, max_lag_s: float = 30.0) -> float:
     denom = float(x @ x)
     if denom <= 0:
         return np.nan
-    ac = np.correlate(x, x, 'full')[x.size - 1: x.size - 1 + L] / denom
+    ac = np.correlate(x, x, "full")[x.size - 1 : x.size - 1 + L] / denom
     zc = np.flatnonzero(ac <= 0)
-    ac = ac[1:zc[0]] if zc.size else ac[1:]
+    ac = ac[1 : zc[0]] if zc.size else ac[1:]
     return float(x.size / (1.0 + 2.0 * ac.sum()))
 
 
-def align_labels(lab: np.ndarray, n: int, how: str = 'tail') -> np.ndarray:
+def align_labels(lab: np.ndarray, n: int, how: str = "tail") -> np.ndarray:
     """Cut a label vector of length >= n down to the neural clock.
 
     The side-camera label stream starts before intruder entry, so it is
@@ -68,9 +73,9 @@ def align_labels(lab: np.ndarray, n: int, how: str = 'tail') -> np.ndarray:
     only so the two can be compared.
     """
     lab = np.asarray(lab, float)
-    if how == 'tail':
+    if how == "tail":
         return lab[-n:]
-    if how == 'head':
+    if how == "head":
         return lab[:n]
     raise ValueError(f"label_align must be 'tail' or 'head', got {how!r}")
 
@@ -94,19 +99,30 @@ def audit_lengths(keys, full_data, features, labels) -> pd.DataFrame:
         lab = labels.get(k)
         n_lab = int(np.asarray(lab).size) if lab is not None else 0
         common = min([v for v in (n_neu, n_feat, n_lab) if v > 0], default=0)
-        rows.append(dict(session=k, n_neu=n_neu, n_feat=n_feat, n_lab=n_lab,
-                         ratio_lab=n_lab / max(min(n_neu, n_feat), 1),
-                         d_feat=n_feat - n_neu,
-                         label_excess=n_lab - min(n_neu, n_feat),
-                         common=common))
+        rows.append(
+            dict(
+                session=k,
+                n_neu=n_neu,
+                n_feat=n_feat,
+                n_lab=n_lab,
+                ratio_lab=n_lab / max(min(n_neu, n_feat), 1),
+                d_feat=n_feat - n_neu,
+                label_excess=n_lab - min(n_neu, n_feat),
+                common=common,
+            )
+        )
     return pd.DataFrame(rows)
 
 
-def audit_alignment(keys, full_data, labels,
-                    attention_label: int = ATTENTION_LABEL,
-                    attack_col: str = 'attack labels',
-                    label_align: str = 'tail',
-                    max_label_excess: int = 6000) -> pd.DataFrame:
+def audit_alignment(
+    keys,
+    full_data,
+    labels,
+    attention_label: int = ATTENTION_LABEL,
+    attack_col: str = "attack labels",
+    label_align: str = "tail",
+    max_label_excess: int = 6000,
+) -> pd.DataFrame:
     """Do the label vector and the neural data share a clock?
 
     Observers attend during attack bouts, so P(attention | attack) should
@@ -135,28 +151,40 @@ def audit_alignment(keys, full_data, labels,
         if atk.sum() < 30:
             continue
         d = {}
-        for how in ('tail', 'head'):
+        for how in ("tail", "head"):
             att = align_labels(lab, n, how) == attention_label
             d[how] = float(att[atk].mean() - att[~atk].mean())
             if how == label_align:
                 p_a, p_n = float(att[atk].mean()), float(att[~atk].mean())
         excess = int(lab.size - a.size)
-        rows.append(dict(session=k, n_lab=int(lab.size), n_neu=int(a.size),
-                         label_excess=excess,
-                         excess_flag=excess > max_label_excess,
-                         n_attack_frames=int(atk.sum()),
-                         p_att_given_attack=p_a,
-                         p_att_given_no_attack=p_n,
-                         delta=d[label_align],
-                         delta_head=d['head'], delta_tail=d['tail']))
+        rows.append(
+            dict(
+                session=k,
+                n_lab=int(lab.size),
+                n_neu=int(a.size),
+                label_excess=excess,
+                excess_flag=excess > max_label_excess,
+                n_attack_frames=int(atk.sum()),
+                p_att_given_attack=p_a,
+                p_att_given_no_attack=p_n,
+                delta=d[label_align],
+                delta_head=d["head"],
+                delta_tail=d["tail"],
+            )
+        )
     return pd.DataFrame(rows)
 
 
-def audit_session_displacement(keys, full_data, features, labels, regions,
-                               cfg: DesignConfig | None = None,
-                               group_of_animal: dict | None = None,
-                               restrict_to_label: int | None = None
-                               ) -> pd.DataFrame:
+def audit_session_displacement(
+    keys,
+    full_data,
+    features,
+    labels,
+    regions,
+    cfg: DesignConfig | None = None,
+    group_of_animal: dict | None = None,
+    restrict_to_label: int | None = None,
+) -> pd.DataFrame:
     """Per-session mean |X| and attack-bout count, for setting the screens.
 
     Build the SessionSet with no screens, then read the distribution off this
@@ -177,35 +205,57 @@ def audit_session_displacement(keys, full_data, features, labels, regions,
     bare = replace(cfg, min_attack_bouts=0, max_session_mean_abs_z=None)
     rows = []
     for k in keys:
-        ss = build_sessionset([k], full_data, features, labels, regions,
-                              bare, group_of_animal,
-                              restrict_to_label=restrict_to_label,
-                              verbose=False)
+        ss = build_sessionset(
+            [k],
+            full_data,
+            features,
+            labels,
+            regions,
+            bare,
+            group_of_animal,
+            restrict_to_label=restrict_to_label,
+            verbose=False,
+        )
         if ss is None:
-            rows.append(dict(session=k, mean_abs_z=np.nan, max_abs_z=np.nan,
-                             n_bouts=0, n_frames=0, note='not built'))
+            rows.append(
+                dict(
+                    session=k,
+                    mean_abs_z=np.nan,
+                    max_abs_z=np.nan,
+                    n_bouts=0,
+                    n_frames=0,
+                    note="not built",
+                )
+            )
             continue
         neu = full_data[k]
-        a = neu['attack labels'].to_numpy(float) if 'attack labels' in neu \
-            else np.zeros(len(neu))
+        a = neu["attack labels"].to_numpy(float) if "attack labels" in neu else np.zeros(len(neu))
         on = np.zeros(a.size, bool)
         on[1:] = (a[1:] > 0.5) & (a[:-1] <= 0.5)
-        rows.append(dict(session=k,
-                         mean_abs_z=float(np.nanmean(np.abs(ss.X))),
-                         max_abs_z=float(np.nanmax(np.abs(ss.X))),
-                         n_bouts=int(on.sum()), n_frames=int(len(ss.X)),
-                         note=''))
+        rows.append(
+            dict(
+                session=k,
+                mean_abs_z=float(np.nanmean(np.abs(ss.X))),
+                max_abs_z=float(np.nanmax(np.abs(ss.X))),
+                n_bouts=int(on.sum()),
+                n_frames=int(len(ss.X)),
+                note="",
+            )
+        )
     out = pd.DataFrame(rows)
     if len(out):
-        q = out.mean_abs_z.quantile([.5, .9, .99]).round(3).to_dict()
-        print(f'mean_abs_z quantiles: {q}')
-        print(f'n_bouts: median {out.n_bouts.median():.0f}, '
-              f'{int((out.n_bouts < 5).sum())} session(s) below 5')
+        q = out.mean_abs_z.quantile([0.5, 0.9, 0.99]).round(3).to_dict()
+        print(f"mean_abs_z quantiles: {q}")  # noqa: T201
+        print(  # noqa: T201
+            f"n_bouts: median {out.n_bouts.median():.0f}, "
+            f"{int((out.n_bouts < 5).sum())} session(s) below 5"
+        )
     return out
 
 
-def audit_effective_n(keys, full_data, features, regions, cfg: DesignConfig,
-                      max_sessions: int = 10) -> pd.DataFrame:
+def audit_effective_n(
+    keys, full_data, features, regions, cfg: DesignConfig, max_sessions: int = 10
+) -> pd.DataFrame:
     """Effective sample size per session, for features and for each signal.
 
     Compare `n_eff_features` against the design width that build_sessionset
@@ -216,13 +266,11 @@ def audit_effective_n(keys, full_data, features, regions, cfg: DesignConfig,
     for k in keys[:max_sessions]:
         feat = features[k]
         kin = prune_feature_columns(feat.columns, cfg)
-        ne_f = np.nanmedian([effective_n(feat[c].to_numpy(float), cfg.fs)
-                             for c in kin])
+        ne_f = np.nanmedian([effective_n(feat[c].to_numpy(float), cfg.fs) for c in kin])
         d = dict(session=k, n_frames=len(feat), n_eff_features=ne_f)
         for r in regions:
             if r in full_data[k].columns:
-                d[f'n_eff[{r}]'] = effective_n(
-                    full_data[k][r].to_numpy(float), cfg.fs)
+                d[f"n_eff[{r}]"] = effective_n(full_data[k][r].to_numpy(float), cfg.fs)
         rows.append(d)
     return pd.DataFrame(rows)
 
@@ -253,9 +301,11 @@ def raised_cosine_basis(cfg: DesignConfig):
 
 
 def _conv(x: np.ndarray, kern: np.ndarray, lag_lo: int) -> np.ndarray:
-    """y[t] = sum_l kern[l] x[t - l], l from lag_lo. Edge samples are left in
-    place and masked out by _edge_mask."""
-    full = np.convolve(x, kern, mode='full')
+    """Convolve: y[t] = sum_l kern[l] x[t - l], l from lag_lo.
+
+    Edge samples are left in place and masked out by _edge_mask.
+    """
+    full = np.convolve(x, kern, mode="full")
     return full[np.arange(x.size) - lag_lo]
 
 
@@ -263,14 +313,15 @@ def _edge_mask(T: int, lags: np.ndarray) -> np.ndarray:
     """Frames where every lag indexes real data (no zero-padding)."""
     m = np.zeros(T, bool)
     lo, hi = int(lags.min()), int(lags.max())
-    m[max(hi, 0): T + min(lo, 0)] = True
+    m[max(hi, 0) : T + min(lo, 0)] = True
     return m
 
 
 def prune_feature_columns(cols, cfg: DesignConfig) -> list[str]:
-    out = [c for c in cols if 'label' not in str(c).lower()]
+    """Drop label columns, and integrated ('across lags') ones if configured."""
+    out = [c for c in cols if "label" not in str(c).lower()]
     if cfg.drop_integrated_features:
-        out = [c for c in out if 'across lags' not in str(c).lower()]
+        out = [c for c in out if "across lags" not in str(c).lower()]
     return list(out)
 
 
@@ -300,33 +351,33 @@ def feature_group(col: str) -> str:
     (head-head), IoU and proximity are dyadic and belong to neither.
     """
     c = str(col).lower().strip()
-    if c.startswith('beh_'):
-        return 'behavior'
-    if c.startswith('flicker'):
+    if c.startswith("beh_"):
+        return "behavior"
+    if c.startswith("flicker"):
         # Label-instability nuisance regressor. Needs its own group so
         # variance_partition can knock it out independently of 'behavior';
         # without this case it falls through to the 'dyadic' default and
         # the partition silently measures the wrong thing.
-        return 'flicker'
-    if c.startswith('session_median'):
-        return 'session'
-    if c.startswith('sham'):
-        return 'sham'
-    if 'observer' in c:
-        return 'observer'
-    if 'intruder2resident' in c or 'resident2intruder' in c:
-        return 'dyadic'
-    if c.startswith('intruder'):
-        return 'intruder'
-    if c.startswith('resident'):
-        return 'resident'
-    return 'dyadic'
+        return "flicker"
+    if c.startswith("session_median"):
+        return "session"
+    if c.startswith("sham"):
+        return "sham"
+    if "observer" in c:
+        return "observer"
+    if "intruder2resident" in c or "resident2intruder" in c:
+        return "dyadic"
+    if c.startswith("intruder"):
+        return "intruder"
+    if c.startswith("resident"):
+        return "resident"
+    return "dyadic"
 
 
-def debounce_labels(lab: np.ndarray, min_frames: int,
-                    verbose: bool = False) -> tuple[np.ndarray, dict]:
-    """Remove label runs shorter than min_frames, absorbing them into a
-    neighbour.
+def debounce_labels(
+    lab: np.ndarray, min_frames: int, verbose: bool = False
+) -> tuple[np.ndarray, dict]:
+    """Remove label runs shorter than min_frames, absorbing them into a neighbour.
 
     The observer-state classifier emits single-frame flickers that are not
     behaviour: at 40 Hz a 3-frame run is 75 ms, and a mouse does not switch
@@ -352,8 +403,9 @@ def debounce_labels(lab: np.ndarray, min_frames: int,
     """
     lab = np.asarray(lab, float).copy()
     if min_frames <= 1 or lab.size == 0:
-        return lab, dict(n_changed=0, frac_changed=0.0, n_runs_before=0,
-                         n_runs_after=0, n_passes=0)
+        return lab, dict(
+            n_changed=0, frac_changed=0.0, n_runs_before=0, n_runs_after=0, n_passes=0
+        )
 
     def runs_of(x):
         edges = np.flatnonzero(np.diff(x) != 0) + 1
@@ -367,7 +419,7 @@ def debounce_labels(lab: np.ndarray, min_frames: int,
     # One run is absorbed per pass, so the cap must scale with the number of
     # runs; a fixed small cap silently leaves short runs in place and makes
     # the result insensitive to min_frames.
-    for npass in range(1, n_runs_before + 2):
+    for npass in range(1, n_runs_before + 2):  # noqa: B007 - read after the loop
         starts, stops = runs_of(lab)
         lens = stops - starts
         short = np.flatnonzero(lens < min_frames)
@@ -381,23 +433,26 @@ def debounce_labels(lab: np.ndarray, min_frames: int,
         elif i == starts.size - 1:
             fill = lab[starts[i - 1]]
         else:
-            fill = (lab[starts[i - 1]] if lens[i - 1] >= lens[i + 1]
-                    else lab[starts[i + 1]])
-        lab[starts[i]:stops[i]] = fill
+            fill = lab[starts[i - 1]] if lens[i - 1] >= lens[i + 1] else lab[starts[i + 1]]
+        lab[starts[i] : stops[i]] = fill
     s1, _ = runs_of(lab)
     n_changed = int((lab != orig).sum())
-    stats = dict(n_changed=n_changed,
-                 frac_changed=float(n_changed / lab.size),
-                 n_runs_before=int(n_runs_before), n_runs_after=int(s1.size),
-                 n_passes=int(npass))
+    stats = dict(
+        n_changed=n_changed,
+        frac_changed=float(n_changed / lab.size),
+        n_runs_before=int(n_runs_before),
+        n_runs_after=int(s1.size),
+        n_passes=int(npass),
+    )
     if verbose:
-        print(f'  debounce: {n_changed} frames ({stats["frac_changed"]:.2%}), '
-              f'{n_runs_before} -> {s1.size} runs')
+        print(  # noqa: T201
+            f"  debounce: {n_changed} frames ({stats['frac_changed']:.2%}), "
+            f"{n_runs_before} -> {s1.size} runs"
+        )
     return lab, stats
 
 
-def behavior_binary(labels: np.ndarray,
-                    attention_label: int = ATTENTION_LABEL):
+def behavior_binary(labels: np.ndarray, attention_label: int = ATTENTION_LABEL):
     """Single column: 1 while attending, 0 otherwise.
 
     Returns (Z, names, per_frame_group_labels) with the same signature as
@@ -408,12 +463,12 @@ def behavior_binary(labels: np.ndarray,
     lab = np.asarray(labels, float)
     _, _, assign = behavior_onehot(lab)
     Z = (lab == attention_label).astype(float)[:, None]
-    return Z, ['beh_attending'], assign
+    return Z, ["beh_attending"], assign
 
 
-def behavior_bout_stats(keys, full_data, features, labels,
-                        cfg: DesignConfig | None = None,
-                        short_s: float = 0.2) -> pd.DataFrame:
+def behavior_bout_stats(
+    keys, full_data, features, labels, cfg: DesignConfig | None = None, short_s: float = 0.2
+) -> pd.DataFrame:
     """Bout durations per behaviour group, and what they cost under a basis.
 
     Decides `DesignConfig.behavior_n_basis`. Basis-expanding a sustained
@@ -449,25 +504,23 @@ def behavior_bout_stats(keys, full_data, features, labels,
         lab = align_labels(lab_raw, T, cfg.label_align)
         if cfg.min_state_frames > 1:
             lab, _ = debounce_labels(lab, cfg.min_state_frames)
-        Zb, nm_b, assign = behavior_onehot(lab)
+        _, nm_b, assign = behavior_onehot(lab)
         mask = _edge_mask(T, lags)
         # Iterate over EVERY group, including the dropped reference. The
         # reference is not a design column, but it is the attending state and
         # its bout structure is the one that matters most; reporting only the
         # one-hot columns hides it.
-        in_design = {n[len('beh_'):] for n in nm_b}
-        for g in list(BEHAVIOR_GROUPS) + [OTHER_GROUP]:
+        in_design = {n[len("beh_") :] for n in nm_b}
+        for g in [*BEHAVIOR_GROUPS, OTHER_GROUP]:
             z = (assign == g).astype(float)
             e = np.flatnonzero(np.diff(z) != 0) + 1
             st = np.concatenate([[0], e])
             sp = np.concatenate([e, [z.size]])
             on = z[st] > 0
-            name = f'beh_{g}' + ('' if g in in_design else '  [reference]')
-            per_group.setdefault(name, []).extend(
-                ((sp - st)[on] / cfg.fs).tolist())
+            name = f"beh_{g}" + ("" if g in in_design else "  [reference]")
+            per_group.setdefault(name, []).extend(((sp - st)[on] / cfg.fs).tolist())
             if g in in_design:
-                E = np.column_stack([_conv(z, B[:, j], lo)
-                                     for j in range(B.shape[1])])
+                E = np.column_stack([_conv(z, B[:, j], lo) for j in range(B.shape[1])])
                 cols.setdefault(name, []).append(E[mask])
     rows = []
     for name, durs in per_group.items():
@@ -478,33 +531,39 @@ def behavior_bout_stats(keys, full_data, features, labels,
             M = M - M.mean(0)
             s = np.linalg.svd(M, compute_uv=False)
             if s.max() > 0:
-                v = s ** 2
-                er = float(v.sum() ** 2 / (v ** 2).sum())
+                v = s**2
+                er = float(v.sum() ** 2 / (v**2).sum())
                 cn = float(s.max() / max(s.min(), 1e-15))
         # The pair that decides whether debouncing is safe: if short runs are
         # MANY but carry LITTLE time, they are a separate process from the
         # real bouts and removing them costs almost no occupancy.
-        rows.append(dict(
-            group=name, n_bouts=int(d.size),
-            median_s=float(np.median(d)) if d.size else np.nan,
-            mean_s=float(d.mean()) if d.size else np.nan,
-            p90_s=float(np.percentile(d, 90)) if d.size else np.nan,
-            frac_bouts_under_short=(
-                float((d < short_s).mean()) if d.size else np.nan),
-            frac_time_under_short=(
-                float(d[d < short_s].sum() / d.sum())
-                if d.size and d.sum() else np.nan),
-            frac_time_in_bouts_over_window=(
-                float(d[d > win_s].sum() / d.sum()) if d.size and d.sum() else
-                np.nan),
-            eff_rank_of_basis=er, cond_of_basis=cn, n_basis=int(B.shape[1])))
-    out = pd.DataFrame(rows).sort_values('group').reset_index(drop=True)
-    out.attrs['lag_window_s'] = win_s
+        rows.append(
+            dict(
+                group=name,
+                n_bouts=int(d.size),
+                median_s=float(np.median(d)) if d.size else np.nan,
+                mean_s=float(d.mean()) if d.size else np.nan,
+                p90_s=float(np.percentile(d, 90)) if d.size else np.nan,
+                frac_bouts_under_short=(float((d < short_s).mean()) if d.size else np.nan),
+                frac_time_under_short=(
+                    float(d[d < short_s].sum() / d.sum()) if d.size and d.sum() else np.nan
+                ),
+                frac_time_in_bouts_over_window=(
+                    float(d[d > win_s].sum() / d.sum()) if d.size and d.sum() else np.nan
+                ),
+                eff_rank_of_basis=er,
+                cond_of_basis=cn,
+                n_basis=int(B.shape[1]),
+            )
+        )
+    out = pd.DataFrame(rows).sort_values("group").reset_index(drop=True)
+    out.attrs["lag_window_s"] = win_s
     return out
 
 
-def behavior_onehot(labels: np.ndarray, groups: dict | None = None,
-                    reference: str = BEHAVIOR_REFERENCE):
+def behavior_onehot(
+    labels: np.ndarray, groups: dict | None = None, reference: str = BEHAVIOR_REFERENCE
+):
     """Fixed-width one-hot over behavior GROUPS, reference level dropped.
 
     Width is fixed across sessions (groups absent from a session give all-zero
@@ -519,11 +578,13 @@ def behavior_onehot(labels: np.ndarray, groups: dict | None = None,
     for g, ids in groups.items():
         for i in ids:
             lut[int(i)] = g
-    assign = np.array([lut.get(int(v), OTHER_GROUP) if np.isfinite(v)
-                       else OTHER_GROUP for v in lab], dtype=object)
-    names = [g for g in list(groups) + [OTHER_GROUP] if g != reference]
+    assign = np.array(
+        [lut.get(int(v), OTHER_GROUP) if np.isfinite(v) else OTHER_GROUP for v in lab],
+        dtype=object,
+    )
+    names = [g for g in [*groups, OTHER_GROUP] if g != reference]
     Z = np.column_stack([(assign == g).astype(float) for g in names])
-    return Z, [f'beh_{g}' for g in names], assign
+    return Z, [f"beh_{g}" for g in names], assign
 
 
 def drift_basis(T: int, cfg: DesignConfig) -> tuple[np.ndarray, list[str]]:
@@ -545,10 +606,12 @@ def drift_basis(T: int, cfg: DesignConfig) -> tuple[np.ndarray, list[str]]:
     eff_knot_s = span_s / max(n - 1, 1)
     if eff_knot_s < 8.0 * window_s:
         warnings.warn(
-            f'drift basis knot spacing {eff_knot_s:.1f} s is only '
-            f'{eff_knot_s / window_s:.1f}x the {window_s:.1f} s filter window; '
-            'the drift block may absorb kinematic variance. Lower '
-            'n_drift_basis or shorten the lag window.')
+            f"drift basis knot spacing {eff_knot_s:.1f} s is only "
+            f"{eff_knot_s / window_s:.1f}x the {window_s:.1f} s filter window; "
+            "the drift block may absorb kinematic variance. Lower "
+            "n_drift_basis or shorten the lag window.",
+            stacklevel=2,
+        )
     centers = np.linspace(0, T - 1, n)
     width = 2.0 * (centers[1] - centers[0]) if n > 1 else T
     t = np.arange(T)
@@ -558,13 +621,16 @@ def drift_basis(T: int, cfg: DesignConfig) -> tuple[np.ndarray, list[str]]:
         m = np.abs(d) < 1.0
         B[m, j] = 0.5 * (1.0 + np.cos(np.pi * d[m]))
     B = B / (np.linalg.norm(B, axis=0, keepdims=True) + 1e-12)
-    return B, [f'drift|b{j}' for j in range(n)]
+    return B, [f"drift|b{j}" for j in range(n)]
 
 
 def _center_scale(A: np.ndarray, how: str) -> tuple[np.ndarray, np.ndarray]:
-    """Column center and scale. 'robust' uses median / 1.4826*MAD, which
-    stops a single transient setting the scale for a whole session."""
-    if how == 'robust':
+    """Column center and scale.
+
+    'robust' uses median / 1.4826*MAD, which stops a single transient setting
+    the scale for a whole session.
+    """
+    if how == "robust":
         c = np.median(A, axis=0)
         s = 1.4826 * np.median(np.abs(A - c), axis=0)
         # MAD is 0 for constant or near-binary columns; fall back to SD.
@@ -572,7 +638,7 @@ def _center_scale(A: np.ndarray, how: str) -> tuple[np.ndarray, np.ndarray]:
         if bad.any():
             s = s.copy()
             s[bad] = A[:, bad].std(0)
-    elif how == 'zscore':
+    elif how == "zscore":
         c, s = A.mean(0), A.std(0)
     else:
         raise ValueError(f"scaling must be 'zscore' or 'robust', got {how!r}")
@@ -581,8 +647,7 @@ def _center_scale(A: np.ndarray, how: str) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(c, float), s
 
 
-def event_regressors(neu: pd.DataFrame, cfg: DesignConfig,
-                     col: str = 'attack labels'):
+def event_regressors(neu: pd.DataFrame, cfg: DesignConfig, col: str = "attack labels"):
     """Attack onset / offset / sustained, projected onto the temporal basis."""
     a = neu[col].to_numpy(float)
     on = np.zeros_like(a)
@@ -593,11 +658,10 @@ def event_regressors(neu: pd.DataFrame, cfg: DesignConfig,
     B, lags = raised_cosine_basis(cfg)
     lo = int(lags.min())
     cols, names = [], []
-    for nm, x in (('attack_onset', on), ('attack_offset', off),
-                  ('attack_sustained', sus)):
+    for nm, x in (("attack_onset", on), ("attack_offset", off), ("attack_sustained", sus)):
         for j in range(B.shape[1]):
             cols.append(_conv(x, B[:, j], lo))
-            names.append(f'{nm}|b{j}')
+            names.append(f"{nm}|b{j}")
     return np.column_stack(cols), names
 
 
@@ -612,6 +676,7 @@ class SessionSet:
     animal     (T,)    animal id per frame, the unit of cross-validation
     behavior   (T,)    observer behavior group per frame (string)
     """
+
     X: np.ndarray
     Y: np.ndarray
     seq_id: np.ndarray
@@ -621,7 +686,7 @@ class SessionSet:
     feature_groups: np.ndarray
     regions: list
     behavior: np.ndarray
-    state_obs: np.ndarray | None = None   # 1 = attending, 0 = not
+    state_obs: np.ndarray | None = None  # 1 = attending, 0 = not
 
     def __post_init__(self):
         # feature_groups is typed as ndarray and consumers rely on it:
@@ -649,29 +714,46 @@ class SessionSet:
 
     @property
     def n_sessions(self) -> int:
+        """Number of sessions retained in the design."""
         return len(self.session_keys)
 
     @property
     def n_animals(self) -> int:
+        """Number of distinct animals (the unit of cross-validation)."""
         return int(np.unique(self.animal).size)
 
     def summary(self) -> pd.DataFrame:
-        return (pd.DataFrame(dict(animal=self.animal, seq=self.seq_id))
-                  .groupby('animal')
-                  .agg(n_frames=('seq', 'size'), n_sessions=('seq', 'nunique')))
+        """Frames and sessions per animal."""
+        return (
+            pd.DataFrame(dict(animal=self.animal, seq=self.seq_id))
+            .groupby("animal")
+            .agg(n_frames=("seq", "size"), n_sessions=("seq", "nunique"))
+        )
 
     def design_report(self) -> pd.Series:
-        return pd.Series({
-            'n_frames': len(self.X), 'n_predictors': self.X.shape[1],
-            'n_sessions': self.n_sessions, 'n_animals': self.n_animals,
-            **pd.Series(self.feature_groups).value_counts().to_dict()})
+        """Design size (frames, predictors, sessions, animals) and columns per group."""
+        return pd.Series(
+            {
+                "n_frames": len(self.X),
+                "n_predictors": self.X.shape[1],
+                "n_sessions": self.n_sessions,
+                "n_animals": self.n_animals,
+                **pd.Series(self.feature_groups).value_counts().to_dict(),
+            }
+        )
 
 
-def build_sessionset(keys, full_data, features, labels, regions,
-                     cfg: DesignConfig | None = None,
-                     group_of_animal: dict | None = None,
-                     restrict_to_label: int | None = None,
-                     verbose: bool = True) -> SessionSet | None:
+def build_sessionset(  # noqa: C901
+    keys,
+    full_data,
+    features,
+    labels,
+    regions,
+    cfg: DesignConfig | None = None,
+    group_of_animal: dict | None = None,
+    restrict_to_label: int | None = None,
+    verbose: bool = True,
+) -> SessionSet | None:
     """Assemble the pooled design across sessions.
 
     NOTE: if standardize_X is True, any session_covariates column is
@@ -702,9 +784,11 @@ def build_sessionset(keys, full_data, features, labels, regions,
     cfg = DesignConfig() if cfg is None else cfg
     if cfg.session_covariates and cfg.standardize_within_session and cfg.standardize_X:
         warnings.warn(
-            'session_covariates are constant within a session, so '
-            'standardize_X=True will centre them to exactly zero and the '
-            'block will contribute nothing. Set standardize_X=False.')
+            "session_covariates are constant within a session, so "
+            "standardize_X=True will centre them to exactly zero and the "
+            "block will contribute nothing. Set standardize_X=False.",
+            stacklevel=2,
+        )
     Xs, Ys, seqs, anims, behs, states, keys_kept = [], [], [], [], [], [], []
     debounce_frac: list[float] = []
     names = None
@@ -715,7 +799,7 @@ def build_sessionset(keys, full_data, features, labels, regions,
         neu, feat = full_data[k], features[k]
         lab_raw = labels.get(k)
         if lab_raw is None:
-            skipped[k] = 'no labels'
+            skipped[k] = "no labels"
             continue
         lab_raw = np.asarray(lab_raw, float)
 
@@ -725,29 +809,29 @@ def build_sessionset(keys, full_data, features, labels, regions,
         # no constant offset aligns the streams, so the session is unusable.
         excess = lab_raw.size - min(len(neu), len(feat))
         if excess > cfg.max_label_excess:
-            skipped[k] = f'label excess > {cfg.max_label_excess} (lost frames)'
+            skipped[k] = f"label excess > {cfg.max_label_excess} (lost frames)"
             continue
         if excess < 0:
-            skipped[k] = 'labels shorter than neural'
+            skipped[k] = "labels shorter than neural"
             continue
 
         T = int(min(len(neu), len(feat), lab_raw.size))
         if T < cfg.min_frames_per_session:
-            skipped[k] = 'too short'
+            skipped[k] = "too short"
             continue
         lab = align_labels(lab_raw, T, cfg.label_align)
         if cfg.min_state_frames > 1:
             lab, dstat = debounce_labels(lab, cfg.min_state_frames)
-            debounce_frac.append(dstat['frac_changed'])
+            debounce_frac.append(dstat["frac_changed"])
 
         missing = [r for r in regions if r not in neu.columns]
         if missing:
-            skipped[k] = 'region column absent'
+            skipped[k] = "region column absent"
             continue
         Y = np.column_stack([neu[r].to_numpy(float)[:T] for r in regions])
         bad = np.isnan(Y).mean(0) > 0.01
         if bad.any():
-            skipped[k] = 'region not implanted (NaN)'
+            skipped[k] = "region not implanted (NaN)"
             continue
         Y = np.where(np.isnan(Y), np.nanmean(Y, axis=0, keepdims=True), Y)
 
@@ -767,27 +851,27 @@ def build_sessionset(keys, full_data, features, labels, regions,
             g = feature_group(c)
             for j in range(B.shape[1]):
                 cols.append(_conv(x, B[:, j], lo))
-                nm.append(f'{c}|b{j}')
+                nm.append(f"{c}|b{j}")
                 gp.append(g)
         if not cols:
-            skipped[k] = 'no usable kinematic features'
+            skipped[k] = "no usable kinematic features"
             continue
         X = np.column_stack(cols)
 
-        if cfg.include_event and 'attack labels' in neu.columns:
+        if cfg.include_event and "attack labels" in neu.columns:
             Xe, nm_e = event_regressors(neu.iloc[:T], cfg)
             X = np.column_stack([X, Xe])
             nm += nm_e
-            gp += ['event'] * len(nm_e)
+            gp += ["event"] * len(nm_e)
 
-        if cfg.behavior_encoding == 'binary':
+        if cfg.behavior_encoding == "binary":
             Zb, nm_b, assign = behavior_binary(lab)
-        elif cfg.behavior_encoding == 'groups':
+        elif cfg.behavior_encoding == "groups":
             Zb, nm_b, assign = behavior_onehot(lab)
         else:
             raise ValueError(
-                "behavior_encoding must be 'binary' or 'groups', got "
-                f'{cfg.behavior_encoding!r}')
+                f"behavior_encoding must be 'binary' or 'groups', got {cfg.behavior_encoding!r}"
+            )
         if cfg.include_behavior:
             # The raw, zero-lag one-hot is ALWAYS kept. behavior_basis and
             # behavior_transitions now AUGMENT it rather than replacing it.
@@ -808,8 +892,9 @@ def build_sessionset(keys, full_data, features, labels, regions,
                 nb = B.shape[1] if nb is None else int(nb)
                 if not 1 <= nb <= B.shape[1]:
                     raise ValueError(
-                        f'behavior_n_basis must be in 1..{B.shape[1]} '
-                        f'(n_basis), got {cfg.behavior_n_basis}')
+                        f"behavior_n_basis must be in 1..{B.shape[1]} "
+                        f"(n_basis), got {cfg.behavior_n_basis}"
+                    )
                 if nb == B.shape[1]:
                     Bb, lob = B, lo
                 else:
@@ -819,7 +904,7 @@ def build_sessionset(keys, full_data, features, labels, regions,
                 for q, base in enumerate(nm_b):
                     for j in range(Bb.shape[1]):
                         blocks.append(_conv(Zb[:, q], Bb[:, j], lob)[:, None])
-                        nm_bx.append(f'{base}|b{j}')
+                        nm_bx.append(f"{base}|b{j}")
             if cfg.behavior_transitions:
                 # Onsets for EVERY group, reference included. Levels sum to
                 # one so the reference level must be dropped; onsets sum to
@@ -833,12 +918,13 @@ def build_sessionset(keys, full_data, features, labels, regions,
                 # sustained level. Impulse trains also expand far better
                 # conditioned than a sustained state does.
                 mode = cfg.behavior_transitions
-                mode = 'groups' if mode is True else mode
-                if mode not in ('groups', 'any'):
+                mode = "groups" if mode is True else mode
+                if mode not in ("groups", "any"):
                     raise ValueError(
                         "behavior_transitions must be False, True/'groups' "
-                        f"or 'any', got {cfg.behavior_transitions!r}")
-                if mode == 'any':
+                        f"or 'any', got {cfg.behavior_transitions!r}"
+                    )
+                if mode == "any":
                     # CONTROL. One pooled onset regressor -- "a transition
                     # happened" -- carrying no information about which state
                     # was entered. Every behavioural transition involves
@@ -851,10 +937,10 @@ def build_sessionset(keys, full_data, features, labels, regions,
                     # modes are alternatives and never additive.
                     chg = np.zeros(len(assign))
                     chg[1:] = (assign[1:] != assign[:-1]).astype(float)
-                    onsets = [('Any', chg)]
+                    onsets = [("Any", chg)]
                 else:
                     onsets = []
-                    for g in list(BEHAVIOR_GROUPS) + [OTHER_GROUP]:
+                    for g in [*BEHAVIOR_GROUPS, OTHER_GROUP]:
                         z = (assign == g).astype(float)
                         on = np.zeros_like(z)
                         on[np.diff(z, prepend=z[0]) > 0] = 1.0
@@ -862,7 +948,7 @@ def build_sessionset(keys, full_data, features, labels, regions,
                 for g, on in onsets:
                     for j in range(Bb.shape[1]):
                         blocks.append(_conv(on, Bb[:, j], lob)[:, None])
-                        nm_bx.append(f'beh_{g}|on|b{j}')
+                        nm_bx.append(f"beh_{g}|on|b{j}")
             Zb_x = np.column_stack(blocks)
             X = np.column_stack([X, Zb_x])
             nm += nm_bx
@@ -870,43 +956,41 @@ def build_sessionset(keys, full_data, features, labels, regions,
             # whether transitions carry variance over and above the
             # sustained level, and a knockout cannot answer that if both
             # live in one group.
-            gp += ['behavior_onset' if '|on|' in n else 'behavior'
-                   for n in nm_bx]
+            gp += ["behavior_onset" if "|on|" in n else "behavior" for n in nm_bx]
 
         # Session covariates: this session's median of each listed feature,
         # held constant across the session. Keeps between-session context as
         # a between-session variable without re-scaling anything within
         # session, and appears in the partition as its own group.
         if cfg.session_covariates:
-            miss = [c for c in cfg.session_covariates
-                    if c not in feat.columns]
+            miss = [c for c in cfg.session_covariates if c not in feat.columns]
             if miss:
-                raise KeyError(
-                    f'{k}: session_covariates not found in features: {miss}')
+                raise KeyError(f"{k}: session_covariates not found in features: {miss}")
             for c in cfg.session_covariates:
                 v = feat[c].to_numpy(float)[:T]
                 X = np.column_stack([X, np.full(T, np.nanmedian(v))])
-                nm.append(f'session_median|{c}')
-                gp.append('session')
+                nm.append(f"session_median|{c}")
+                gp.append("session")
 
         # Attention gating: attention x feature interactions, so demonstrator
         # features can drive the signal specifically while the observer is
         # watching. The ungated columns remain, so these fit an INCREMENT on
         # top of the baseline drive rather than replacing it.
-        if cfg.gate_by_attention != 'none':
+        if cfg.gate_by_attention != "none":
             att = (lab == ATTENTION_LABEL).astype(float)
-            tgt = {'resident', 'intruder', 'dyadic', 'observer', 'sham'}
-            if cfg.gate_by_attention == 'all':
-                tgt = tgt | {'event'}
-            elif cfg.gate_by_attention != 'stimulus':
+            tgt = {"resident", "intruder", "dyadic", "observer", "sham"}
+            if cfg.gate_by_attention == "all":
+                tgt = tgt | {"event"}
+            elif cfg.gate_by_attention != "stimulus":
                 raise ValueError(
                     "gate_by_attention must be 'none', 'stimulus' or 'all', "
-                    f'got {cfg.gate_by_attention!r}')
+                    f"got {cfg.gate_by_attention!r}"
+                )
             gmask = np.isin(np.asarray(gp), sorted(tgt))
             if gmask.any():
                 X = np.column_stack([X, X[:, gmask] * att[:, None]])
-                nm += [f'att*{n}' for n, m in zip(list(nm), gmask) if m]
-                gp += ['gated'] * int(gmask.sum())
+                nm += [f"att*{n}" for n, m in zip(list(nm), gmask, strict=True) if m]
+                gp += ["gated"] * int(gmask.sum())
 
         # Autoregressive block: one lag set per region, so each signal carries
         # its own history. Without this the HMM segments drift, not encoding.
@@ -914,28 +998,28 @@ def build_sessionset(keys, full_data, features, labels, regions,
             for di, r in enumerate(regions):
                 yl = np.concatenate([np.full(p, Y[0, di]), Y[:-p, di]])
                 X = np.column_stack([X, yl])
-                nm.append(f'AR{p}|{r}')
-                gp.append('autoregressive')
+                nm.append(f"AR{p}|{r}")
+                gp.append("autoregressive")
 
         mask = _edge_mask(T, lags)
         if restrict_to_label is not None:
-            mask &= (lab == restrict_to_label)
+            mask &= lab == restrict_to_label
         idx = np.flatnonzero(mask)
         if idx.size < cfg.min_frames_per_session:
-            skipped[k] = 'too few usable frames after masking'
+            skipped[k] = "too few usable frames after masking"
             continue
 
         # Bout screen, counted on the frames the design actually keeps.
         if cfg.min_attack_bouts > 0:
-            if 'attack labels' not in neu.columns:
-                skipped[k] = 'no attack labels for bout screen'
+            if "attack labels" not in neu.columns:
+                skipped[k] = "no attack labels for bout screen"
                 continue
-            a = neu['attack labels'].to_numpy(float)[:T]
+            a = neu["attack labels"].to_numpy(float)[:T]
             on = np.zeros(T, bool)
             on[1:] = (a[1:] > 0.5) & (a[:-1] <= 0.5)
             n_bouts = int(on[idx].sum())
             if n_bouts < cfg.min_attack_bouts:
-                skipped[k] = f'<{cfg.min_attack_bouts} attack bouts'
+                skipped[k] = f"<{cfg.min_attack_bouts} attack bouts"
                 continue
 
         # Session-level displacement screen, on the globally-normalised
@@ -943,13 +1027,13 @@ def build_sessionset(keys, full_data, features, labels, regions,
         if cfg.max_session_mean_abs_z is not None:
             mz = float(np.nanmean(np.abs(X[idx])))
             if mz > cfg.max_session_mean_abs_z:
-                skipped[k] = f'mean|z|={mz:.1f} > {cfg.max_session_mean_abs_z}'
+                skipped[k] = f"mean|z|={mz:.1f} > {cfg.max_session_mean_abs_z}"
                 continue
 
         if names is None:
             names, groups = nm, np.asarray(gp)
         elif len(nm) != len(names):
-            skipped[k] = f'design width {len(nm)} != {len(names)}'
+            skipped[k] = f"design width {len(nm)} != {len(names)}"
             continue
 
         Xi, Yi = X[idx], Y[idx]
@@ -976,7 +1060,7 @@ def build_sessionset(keys, full_data, features, labels, regions,
             Yi = (Yi - cy) / sy
 
         meta = parse_session(k, group_of_animal)
-        animal = meta['animal'] if meta else str(k)
+        animal = meta["animal"] if meta else str(k)
         Xs.append(Xi)
         Ys.append(Yi)
         states.append(state_i)
@@ -986,11 +1070,13 @@ def build_sessionset(keys, full_data, features, labels, regions,
         keys_kept.append(k)
 
     if verbose and skipped:
-        print(f'  skipped {len(skipped)}/{len(keys)} sessions: '
-              f'{pd.Series(list(skipped.values())).value_counts().to_dict()}')
+        print(  # noqa: T201
+            f"  skipped {len(skipped)}/{len(keys)} sessions: "
+            f"{pd.Series(list(skipped.values())).value_counts().to_dict()}"
+        )
     if not Xs:
         if verbose:
-            print('  no usable sessions')
+            print("  no usable sessions")  # noqa: T201
         return None
 
     X_all = np.vstack(Xs)
@@ -1010,33 +1096,45 @@ def build_sessionset(keys, full_data, features, labels, regions,
     # comparable across sessions.
     live = X_all.std(axis=0) > 1e-12
     if not live.all():
-        dead = [n for n, ok in zip(names, live) if not ok]
+        dead = [n for n, ok in zip(names, live, strict=True) if not ok]
         X_all = X_all[:, live]
-        names = [n for n, ok in zip(names, live) if ok]
+        names = [n for n, ok in zip(names, live, strict=True) if ok]
         # np.asarray, not a list comprehension: SessionSet.feature_groups is
         # typed as ndarray and variance_partition does `ss.feature_groups
         # != grp` to build its knockout mask. On a list that comparison
         # returns a scalar bool and the partition dies on `.all()`.
         groups = np.asarray(groups)[live]
         if verbose:
-            by_g = pd.Series([feature_group(d) if not d.startswith('beh_')
-                              else 'behavior' for d in dead]).value_counts()
-            print(f'  dropped {len(dead)} constant column(s) from the pooled '
-                  f'design: {by_g.to_dict()}')
-            print(f'    {dead[:8]}{" ..." if len(dead) > 8 else ""}')
+            by_g = pd.Series(
+                [feature_group(d) if not d.startswith("beh_") else "behavior" for d in dead]
+            ).value_counts()
+            print(  # noqa: T201
+                f"  dropped {len(dead)} constant column(s) from the pooled "
+                f"design: {by_g.to_dict()}"
+            )
+            print(f"    {dead[:8]}{' ...' if len(dead) > 8 else ''}")  # noqa: T201
 
-    ss = SessionSet(X=X_all, Y=np.vstack(Ys),
-                    seq_id=np.concatenate(seqs),
-                    animal=np.concatenate(anims),
-                    session_keys=keys_kept, feature_names=names,
-                    feature_groups=groups, regions=list(regions),
-                    behavior=np.concatenate(behs),
-                    state_obs=np.concatenate(states))
+    ss = SessionSet(
+        X=X_all,
+        Y=np.vstack(Ys),
+        seq_id=np.concatenate(seqs),
+        animal=np.concatenate(anims),
+        session_keys=keys_kept,
+        feature_names=names,
+        feature_groups=groups,
+        regions=list(regions),
+        behavior=np.concatenate(behs),
+        state_obs=np.concatenate(states),
+    )
     if verbose:
-        print(f'  built: {len(ss.X)} frames x {ss.X.shape[1]} predictors, '
-              f'{ss.n_sessions} sessions, {ss.n_animals} animals')
+        print(  # noqa: T201
+            f"  built: {len(ss.X)} frames x {ss.X.shape[1]} predictors, "
+            f"{ss.n_sessions} sessions, {ss.n_animals} animals"
+        )
         if debounce_frac:
-            print(f'  debounce (min_state_frames={cfg.min_state_frames}): '
-                  f'median {np.median(debounce_frac):.2%} of label frames '
-                  f'changed, max {np.max(debounce_frac):.2%}')
+            print(  # noqa: T201
+                f"  debounce (min_state_frames={cfg.min_state_frames}): "
+                f"median {np.median(debounce_frac):.2%} of label frames "
+                f"changed, max {np.max(debounce_frac):.2%}"
+            )
     return ss

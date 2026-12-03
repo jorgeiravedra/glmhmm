@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """Is the observer-label flicker correlated with dF/F?
 
 Motivation. Every block in the design except `behavior` is basis-convolved,
@@ -37,6 +36,7 @@ NOTE. `prune_feature_columns` drops any column whose name contains 'label',
 so the injected column is named 'flicker rate' and must stay that way.
 `feature_group` routes 'flicker*' to its own group.
 """
+
 from __future__ import annotations
 
 import numpy as np
@@ -62,7 +62,7 @@ def flicker_rate(lab, fs: float = 40.0, win_s: float = 2.0) -> np.ndarray:
     tr = np.concatenate([[0.0], (np.diff(lab) != 0).astype(float)])
     w = max(int(round(win_s * fs)), 1)
     k = np.ones(w) / (w / fs)
-    return np.convolve(tr, k, mode='same')
+    return np.convolve(tr, k, mode="same")
 
 
 def group_labels(lab, groups: dict | None = None) -> np.ndarray:
@@ -81,8 +81,9 @@ def group_labels(lab, groups: dict | None = None) -> np.ndarray:
     return out
 
 
-def aligned_labels(key, full_data, features, labels,
-                   cfg: DesignConfig) -> tuple[np.ndarray, int] | None:
+def aligned_labels(
+    key, full_data, features, labels, cfg: DesignConfig
+) -> tuple[np.ndarray, int] | None:
     """Reproduce build_sessionset's alignment exactly.
 
     The label stream starts before intruder entry, so it is LONGER than the
@@ -111,8 +112,9 @@ def _zs(x):
     return (x - x.mean()) / (s if s > 1e-12 else 1.0)
 
 
-def _shift_null(a, b, n_shift: int = 200, min_frac: float = 0.05,
-                seed: int = 20261118) -> tuple[float, float]:
+def _shift_null(
+    a, b, n_shift: int = 200, min_frac: float = 0.05, seed: int = 20261118
+) -> tuple[float, float]:
     """Circular-shift null for corr(a, b).
 
     Both series are strongly autocorrelated, so the parametric p-value for a
@@ -133,10 +135,17 @@ def _shift_null(a, b, n_shift: int = 200, min_frac: float = 0.05,
     return pct, float(null.std())
 
 
-def flicker_report(keys, full_data, features, labels, regions,
-                   cfg: DesignConfig | None = None,
-                   group_of_animal: dict | None = None,
-                   win_s: float = 2.0, n_shift: int = 200) -> pd.DataFrame:
+def flicker_report(
+    keys,
+    full_data,
+    features,
+    labels,
+    regions,
+    cfg: DesignConfig | None = None,
+    group_of_animal: dict | None = None,
+    win_s: float = 2.0,
+    n_shift: int = 200,
+) -> pd.DataFrame:
     """Per-session flicker rate and its correlation with each region.
 
     dF/F is z-scored within session before correlating, matching what the
@@ -157,25 +166,27 @@ def flicker_report(keys, full_data, features, labels, regions,
         fr = flicker_rate(lab, cfg.fs, win_s)
         frg = flicker_rate(group_labels(lab), cfg.fs, win_s)
         m = parse_session(k, group_of_animal) if group_of_animal else None
-        row = dict(session=k,
-                   animal=(m or {}).get('animal', str(k).split('_')[0]),
-                   n_frames=T,
-                   flicker_hz=float(fr.mean()),
-                   flicker_hz_grouped=float(frg.mean()),
-                   frac_frames_flickering=float((fr > 1.0).mean()))
+        row = dict(
+            session=k,
+            animal=(m or {}).get("animal", str(k).split("_")[0]),
+            n_frames=T,
+            flicker_hz=float(fr.mean()),
+            flicker_hz_grouped=float(frg.mean()),
+            frac_frames_flickering=float((fr > 1.0).mean()),
+        )
         for r in regions:
             y = neu[r].to_numpy(float)[:T]
             if np.isnan(y).mean() > 0.01:
-                row[f'r {r}'] = np.nan
-                row[f'p_shift {r}'] = np.nan
+                row[f"r {r}"] = np.nan
+                row[f"p_shift {r}"] = np.nan
                 continue
             y = np.where(np.isnan(y), np.nanmean(y), y)
             a, b = _zs(frg), _zs(y)
-            row[f'r {r}'] = float(np.corrcoef(a, b)[0, 1])
-            row[f'p_shift {r}'] = _shift_null(a, b, n_shift)[0]
+            row[f"r {r}"] = float(np.corrcoef(a, b)[0, 1])
+            row[f"p_shift {r}"] = _shift_null(a, b, n_shift)[0]
         rows.append(row)
     if not rows:
-        raise ValueError('no usable sessions -- check keys and alignment')
+        raise ValueError("no usable sessions -- check keys and alignment")
     return pd.DataFrame(rows)
 
 
@@ -188,30 +199,40 @@ def animal_summary(rep: pd.DataFrame, regions) -> pd.DataFrame:
     """
     out = []
     for r in regions:
-        c = f'r {r}'
+        c = f"r {r}"
         if c not in rep.columns:
             continue
-        per = rep.groupby('animal')[c].mean().dropna()
+        per = rep.groupby("animal")[c].mean().dropna()
         n = per.size
         if n == 0:
             continue
         sd = per.std(ddof=1) if n > 1 else np.nan
         sem = sd / np.sqrt(n) if n > 1 else np.nan
         ci = 1.96 * sem if n > 1 else np.nan
-        out.append(dict(region=r, n_animals=int(n),
-                        mean_r=float(per.mean()),
-                        sd_across_animals=float(sd) if n > 1 else np.nan,
-                        ci95_lo=float(per.mean() - ci) if n > 1 else np.nan,
-                        ci95_hi=float(per.mean() + ci) if n > 1 else np.nan,
-                        n_animals_same_sign=int(
-                            max((per > 0).sum(), (per < 0).sum()))))
+        out.append(
+            dict(
+                region=r,
+                n_animals=int(n),
+                mean_r=float(per.mean()),
+                sd_across_animals=float(sd) if n > 1 else np.nan,
+                ci95_lo=float(per.mean() - ci) if n > 1 else np.nan,
+                ci95_hi=float(per.mean() + ci) if n > 1 else np.nan,
+                n_animals_same_sign=int(max((per > 0).sum(), (per < 0).sum())),
+            )
+        )
     return pd.DataFrame(out)
 
 
 # --------------------------------------------------- nuisance regressor ---
-def add_flicker_features(keys, full_data, features, labels,
-                         cfg: DesignConfig | None = None,
-                         win_s: float = 2.0, use_grouped: bool = True) -> dict:
+def add_flicker_features(
+    keys,
+    full_data,
+    features,
+    labels,
+    cfg: DesignConfig | None = None,
+    win_s: float = 2.0,
+    use_grouped: bool = True,
+) -> dict:
     """Return a copy of `features` with a 'flicker rate' column added.
 
     Injected as a FEATURE rather than bolted onto ss.X so that it inherits
@@ -236,11 +257,13 @@ def add_flicker_features(keys, full_data, features, labels,
         f2 = features[k].copy()
         col = np.full(len(f2), np.nan)
         col[:T] = fr
-        f2['flicker rate'] = col
+        f2["flicker rate"] = col
         out[k] = f2
         n_ok += 1
     if n_ok == 0:
-        raise ValueError('no sessions received a flicker column')
-    print(f'flicker rate added to {n_ok}/{len(keys)} sessions '
-          f'({"grouped" if use_grouped else "raw"} labels, {win_s} s window)')
+        raise ValueError("no sessions received a flicker column")
+    print(  # noqa: T201
+        f"flicker rate added to {n_ok}/{len(keys)} sessions "
+        f"({'grouped' if use_grouped else 'raw'} labels, {win_s} s window)"
+    )
     return out
