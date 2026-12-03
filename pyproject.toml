@@ -48,7 +48,8 @@ warn_unused_ignores = true
 plugins = ["numpy.typing.mypy_plugin"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]   # does not exist yet
+testpaths = ["tests"]
+pythonpath = ["."]   # package is not installed
 addopts = "-q --strict-markers"
 markers = [
   "slow: model-recovery tests at realistic scale (deselect with -m 'not slow')",
