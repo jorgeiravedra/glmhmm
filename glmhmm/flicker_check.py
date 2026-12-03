@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """Is the observer-label flicker correlated with dF/F?
 
 Motivation. Every block in the design except `behavior` is basis-convolved,
@@ -263,7 +262,7 @@ def add_flicker_features(
         n_ok += 1
     if n_ok == 0:
         raise ValueError("no sessions received a flicker column")
-    print(
+    print(  # noqa: T201
         f"flicker rate added to {n_ok}/{len(keys)} sessions "
         f"({'grouped' if use_grouped else 'raw'} labels, {win_s} s window)"
     )

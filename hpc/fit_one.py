@@ -24,7 +24,6 @@ import os
 import pickle
 import sys
 import time
-from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -45,13 +44,13 @@ def main() -> int:
     root = Path(cfg["project_root"])
     sys.path.insert(0, str(root))
 
-    from glmhmm import FitConfig, SwitchingGLM, SessionSet
+    from glmhmm import FitConfig, SessionSet, SwitchingGLM
     from glmhmm.evaluate import (
         _subset,
-        state_summary,
-        weight_table,
         state_behavior_correspondence,
+        state_summary,
         states_are_variance_regimes,
+        weight_table,
     )
 
     with open(root / "work" / "manifest.json") as f:
@@ -149,8 +148,8 @@ def main() -> int:
             rec["n_train"] = int(len(tr.X))
             rec["n_test"] = int(len(te.X))
             rec["ll_per_frame"] = float(m.log_likelihood(te) / len(te.X))
-            rec["r2_pred"] = {r: float(v) for r, v in zip(ss.regions, r2p)}
-            rec["r2_input"] = {r: float(v) for r, v in zip(ss.regions, r2i)}
+            rec["r2_pred"] = {r: float(v) for r, v in zip(ss.regions, r2p, strict=True)}
+            rec["r2_input"] = {r: float(v) for r, v in zip(ss.regions, r2i, strict=True)}
             rec["r2"] = rec["r2_pred"]  # back-compat for older readers
             rec["share_weights"] = bool(fc.share_weights)
             rec["converged"] = bool(m.converged_)

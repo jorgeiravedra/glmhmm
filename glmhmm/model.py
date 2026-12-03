@@ -11,14 +11,22 @@ memory is O(T_total * K) plus one batch of O(S_b * Tmax_b * K).
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 
 from .config import FitConfig
 
+if TYPE_CHECKING:
+    import pandas as pd
+
 
 def _lse(a: np.ndarray, axis: int) -> np.ndarray:
-    """log-sum-exp with the max trick. Inlined rather than scipy's, whose
-    per-call overhead dominates a T-step recursion."""
+    """Log-sum-exp with the max trick.
+
+    Inlined rather than scipy's, whose per-call overhead dominates a T-step
+    recursion.
+    """
     m = np.max(a, axis=axis, keepdims=True)
     m = np.where(np.isfinite(m), m, 0.0)
     return (m + np.log(np.sum(np.exp(a - m), axis=axis, keepdims=True))).squeeze(axis)
@@ -67,7 +75,7 @@ class SwitchingGLM:
         seqs = sorted((idx for idx, _, _ in ss.sequences()), key=len, reverse=True)
         out, cur = [], []
         for idx in seqs:
-            trial = cur + [idx]
+            trial = [*cur, idx]
             if cur and len(trial) * len(trial[0]) > max_elems:
                 out.append(cur)
                 cur = [idx]
@@ -90,8 +98,11 @@ class SwitchingGLM:
 
     # ---------------------------------------------------------- emissions --
     def _state_mean(self, ss, k: int) -> np.ndarray:
-        """(T, D) mean for state k, using per-animal weights where the animal
-        was seen during fitting and the group weights otherwise."""
+        """Return the (T, D) mean for state k.
+
+        Uses per-animal weights where the animal was seen during fitting and
+        the group weights otherwise.
+        """
         if not getattr(self, "W_animal", None):
             return ss.X @ self.W[k].T + self.b[k]
         out = ss.X @ self.W[k].T + self.b[k]
@@ -102,8 +113,10 @@ class SwitchingGLM:
         return out
 
     def _log_emission_flat(self, ss) -> np.ndarray:
-        """(T_total, K) log N(y_t | W_k x_t + b_k, S_k), computed on the flat
-        design. No padding -- this is the large array and it stays flat."""
+        """Return (T_total, K) log N(y_t | W_k x_t + b_k, S_k) on the flat design.
+
+        No padding -- this is the large array and it stays flat.
+        """
         Y = ss.Y
         D = Y.shape[1]
         out = np.empty((len(ss.X), self.K))
@@ -178,19 +191,22 @@ class SwitchingGLM:
         return g, xi, float(ll_seq.sum())
 
     def _e_step(self, ss, batches, logB_flat):
-        """Returns flat posteriors (T_total, K), summed xi, total LL, and the
-        summed first-frame posteriors for pi."""
+        """Run forward-backward over all batches.
+
+        Returns flat posteriors (T_total, K), summed xi, total LL, and the
+        summed first-frame posteriors for pi.
+        """
         gamma = np.zeros((len(ss.X), self.K))
         xi = np.zeros((self.K, self.K))
         p0 = np.zeros(self.K)
         ll = 0.0
         for bt in batches:
-            g, x, l = self._fb_batch(self._gather(logB_flat, bt), bt)
+            g, x, ll_b = self._fb_batch(self._gather(logB_flat, bt), bt)
             m = bt["valid"]
             gamma[bt["idx"][m]] = g[m]
             xi += x
             p0 += g[:, 0, :].sum(0)
-            ll += l
+            ll += ll_b
         return gamma, xi, p0, ll
 
     # --------------------------------------------------------- M-step bits --
@@ -349,7 +365,12 @@ class SwitchingGLM:
         self.pi = np.full(self.K, 1.0 / self.K)
 
     # ----------------------------------------------------------------- fit --
-    def fit(self, ss, verbose: bool | None = None) -> "SwitchingGLM":
+    def fit(self, ss, verbose: bool | None = None) -> SwitchingGLM:  # noqa: C901
+        """Fit by EM with cfg.n_restarts random restarts; keep the best LL.
+
+        States are reordered by occupancy afterwards (unless observed_state),
+        which fixes EM label switching. Returns self.
+        """
         cfg = self.cfg
         verbose = cfg.verbose if verbose is None else verbose
         if cfg.observed_state:
@@ -383,7 +404,7 @@ class SwitchingGLM:
             self._init(ss, rng)
             prev, trace, converged, it, ll = -np.inf, [], False, 0, -np.inf
 
-            for it in range(cfg.max_iter):
+            for it in range(cfg.max_iter):  # noqa: B007 - read after the loop
                 gamma, xi, p0, ll = self._e_step(ss, batches, self._log_emission_flat(ss))
 
                 if cfg.share_weights:
@@ -466,7 +487,7 @@ class SwitchingGLM:
                 prev = ll
 
             if verbose:
-                print(
+                print(  # noqa: T201
                     f"   restart {r}: ll={ll:.1f} ({it + 1} iters, converged={converged})",
                     flush=True,
                 )
@@ -525,11 +546,11 @@ class SwitchingGLM:
             err = float(np.mean((Yte - (Xte @ W.T + b)) ** 2))
             nz = int((np.abs(W) > 0).sum())
             if verbose:
-                print(f"   alpha={a:.4g}: val MSE={err:.5f}, nonzero={nz}", flush=True)
+                print(f"   alpha={a:.4g}: val MSE={err:.5f}, nonzero={nz}", flush=True)  # noqa: T201
             if err < best_err:
                 best, best_err = a, err
         if verbose:
-            print(f"   selected alpha={best:.4g} (validation animal {val})", flush=True)
+            print(f"   selected alpha={best:.4g} (validation animal {val})", flush=True)  # noqa: T201
         return float(best)
 
     def rank_components(self, ss, state: int = 0):
@@ -560,7 +581,7 @@ class SwitchingGLM:
         filt = pd.DataFrame(Vt[:r], index=[f"c{i}" for i in range(r)], columns=ss.feature_names)
         return load, filt, ve
 
-    def sparsity(self, ss) -> "pd.DataFrame":
+    def sparsity(self, ss) -> pd.DataFrame:
         """Nonzero weights per feature group per state.
 
         Only meaningful under penalty='elasticnet'; ridge never produces
@@ -599,9 +620,11 @@ class SwitchingGLM:
         return self._e_step(ss, self._batches(ss), self._log_emission_flat(ss))[0]
 
     def posterior_occupancy(self, ss) -> np.ndarray:
+        """Mean posterior probability of each state over all frames."""
         return self.posteriors(ss).mean(0)
 
     def log_likelihood(self, ss) -> float:
+        """Total marginal log-likelihood (nats), summed over sessions."""
         return self._e_step(ss, self._batches(ss), self._log_emission_flat(ss))[3]
 
     def filtered_predict(self, ss) -> np.ndarray:
@@ -713,6 +736,7 @@ class SwitchingGLM:
     # ----------------------------------------------------------- properties
     @property
     def n_params(self) -> int:
+        """Free parameters: per-state W, b and S, plus transitions and initial."""
         K = self.K
         D, P = self.W.shape[1], self.W.shape[2]
         return K * (P * D + D + D * (D + 1) // 2) + K * (K - 1) + (K - 1)
@@ -743,7 +767,8 @@ class SwitchingGLM:
         )
 
     @classmethod
-    def from_dict(cls, d: dict, cfg: FitConfig | None = None) -> "SwitchingGLM":
+    def from_dict(cls, d: dict, cfg: FitConfig | None = None) -> SwitchingGLM:
+        """Rebuild a fitted model from to_dict() output."""
         m = cls(cfg or FitConfig(n_states=int(d["K"])))
         m.K = int(d["K"])
         m.A, m.pi, m.W, m.b, m.S = d["A"], d["pi"], d["W"], d["b"], d["S"]

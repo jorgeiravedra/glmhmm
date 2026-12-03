@@ -1,5 +1,7 @@
-"""Cross-validation, model selection, and the diagnostics that decide whether
-a fitted model is interpretable."""
+"""Cross-validation, model selection, and interpretability diagnostics.
+
+The diagnostics decide whether a fitted model is interpretable at all.
+"""
 
 from __future__ import annotations
 
@@ -211,7 +213,7 @@ def fit_loao(
         if len(tr.X) < min_train or len(te.X) < min_test:
             skipped.append((a, len(tr.X), len(te.X)))
             if verbose:
-                print(
+                print(  # noqa: T201
                     f"  {a}: skipped (train={len(tr.X)} < {min_train} or "
                     f"test={len(te.X)} < {min_test})"
                 )
@@ -231,15 +233,15 @@ def fit_loao(
                 ll_per_frame=float(ll),
                 converged=bool(m.converged_),
                 share_weights=bool(cfg.share_weights),
-                **{f"r2_input[{r}]": float(v) for r, v in zip(ss.regions, r2i)},
-                **{f"r2_pred[{r}]": float(v) for r, v in zip(ss.regions, r2p)},
+                **{f"r2_input[{r}]": float(v) for r, v in zip(ss.regions, r2i, strict=True)},
+                **{f"r2_pred[{r}]": float(v) for r, v in zip(ss.regions, r2p, strict=True)},
             )
         )
         if verbose:
-            print(
+            print(  # noqa: T201
                 f"  held out {a}: ll/frame={ll:+.4f}  "
-                f"r2_input={dict(zip(ss.regions, np.round(r2i, 4)))}  "
-                f"r2_pred={dict(zip(ss.regions, np.round(r2p, 4)))}"
+                f"r2_input={dict(zip(ss.regions, np.round(r2i, 4), strict=True))}  "
+                f"r2_pred={dict(zip(ss.regions, np.round(r2p, 4), strict=True))}"
             )
 
     if not rows:
@@ -277,7 +279,7 @@ def select_K(ss: SessionSet, Ks=(1, 2, 3, 4), base: FitConfig | None = None, ver
     out = []
     for K in Ks:
         if verbose:
-            print(f"K={K}")
+            print(f"K={K}")  # noqa: T201
         df = fit_loao(ss, replace(base, n_states=K), verbose=verbose)
         if len(df):
             out.append(df)
@@ -421,7 +423,7 @@ def fit_loso_within_animal(
         sess = np.unique(ss.seq_id[am])
         if sess.size < min_sessions:
             if verbose:
-                print(f"  {a}: skipped ({sess.size} sessions)")
+                print(f"  {a}: skipped ({sess.size} sessions)")  # noqa: T201
             continue
         for s_out in sess:
             te_m = am & (ss.seq_id == s_out)
@@ -441,11 +443,12 @@ def fit_loso_within_animal(
                     n_train=len(tr.X),
                     n_test=len(te.X),
                     ll_per_frame=float(m.log_likelihood(te) / len(te.X)),
-                    **{f"r2_input[{r}]": float(v) for r, v in zip(ss.regions, r2i)},
+                    **{f"r2_input[{r}]": float(v) for r, v in zip(ss.regions, r2i, strict=True)},
                 )
             )
             if verbose:
-                print(f"  {a} session {s_out}: r2_input={dict(zip(ss.regions, np.round(r2i, 4)))}")
+                r2_str = dict(zip(ss.regions, np.round(r2i, 4), strict=True))
+                print(f"  {a} session {s_out}: r2_input={r2_str}")  # noqa: T201
     return pd.DataFrame(rows)
 
 
@@ -462,11 +465,11 @@ def fit_per_animal(ss: SessionSet, cfg: FitConfig | None = None, verbose: bool =
         sub = _subset(ss, ss.animal == a)
         if len(sub.X) < max(10 * ss.X.shape[1], 500):
             if verbose:
-                print(f"  {a}: skipped ({len(sub.X)} frames)")
+                print(f"  {a}: skipped ({len(sub.X)} frames)")  # noqa: T201
             continue
         out[a] = SwitchingGLM(cfg).fit(sub)
         if verbose:
-            print(f"  {a}: fitted on {len(sub.X)} frames", flush=True)
+            print(f"  {a}: fitted on {len(sub.X)} frames", flush=True)  # noqa: T201
     return out
 
 
@@ -543,7 +546,7 @@ def pooling_comparison(
     for name, df in (("pooled_loao", pooled), ("within_animal_loso", within)):
         if not len(df):
             continue
-        per_animal = df.groupby("animal")[r2c + ["ll_per_frame"]].mean()
+        per_animal = df.groupby("animal")[[*r2c, "ll_per_frame"]].mean()
         rows.append(
             dict(
                 model=name,
@@ -558,7 +561,7 @@ def pooling_comparison(
 def weight_sharing_test(
     ss: SessionSet, Ks=(1, 2, 3), base: FitConfig | None = None, verbose: bool = True
 ) -> pd.DataFrame:
-    """The decisive nested comparison for "do states carry a behavioural code".
+    """Run the decisive nested comparison: do states carry a behavioural code?
 
     Fits each K twice: unconstrained, and with W pooled across states so only
     the bias and covariance vary. The constrained model keeps the channel
@@ -577,7 +580,7 @@ def weight_sharing_test(
             if K == 1 and sw:
                 continue  # identical at K=1
             if verbose:
-                print(f"K={K} share_weights={sw}")
+                print(f"K={K} share_weights={sw}")  # noqa: T201
             df = fit_loao(ss, replace(base, n_states=K, share_weights=sw), verbose=False)
             if len(df):
                 df["K"], df["share_weights"] = K, sw
@@ -670,7 +673,7 @@ def variance_partition(
     ),
     verbose: bool = False,
 ) -> pd.DataFrame:
-    """Unique variance per feature group: drop in LOAO R^2 when knocked out.
+    """Estimate unique variance per feature group as the LOAO R^2 drop on knockout.
 
     Nested-model partitioning, same logic as the banded-ridge analysis in the
     aggression-observation manuscript. Interpretation for the pitch:
@@ -719,7 +722,7 @@ def variance_partition(
             ss.seq_id,
             ss.animal,
             ss.session_keys,
-            [n for n, k in zip(ss.feature_names, keep) if k],
+            [n for n, k in zip(ss.feature_names, keep, strict=True) if k],
             fg[keep],
             ss.regions,
             ss.behavior,

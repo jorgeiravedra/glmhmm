@@ -32,9 +32,9 @@ import pickle
 import sys
 from pathlib import Path
 
+import matplotlib
 import numpy as np
 import pandas as pd
-import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -298,7 +298,7 @@ def p_similarity(B, variant, ax, letter="e"):
         return
     sim = rec["result"]
     groups = sorted(sim.group.unique())
-    for i, grp in enumerate(groups):
+    for i, grp in enumerate(groups):  # noqa: B007 - read by query('@grp')
         v = sim.query("group == @grp").median_r.to_numpy(float)
         rng = np.random.default_rng(i)
         ax.scatter(

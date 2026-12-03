@@ -33,9 +33,9 @@ import pickle
 import sys
 from pathlib import Path
 
+import matplotlib
 import numpy as np
 import pandas as pd
-import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -101,7 +101,7 @@ def basis_of(col: str) -> int | None:
     return None
 
 
-def main() -> int:
+def main() -> int:  # noqa: C901
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True, type=Path)
     ap.add_argument("--rank", type=int, default=3)
@@ -117,7 +117,7 @@ def main() -> int:
         cfg = json.load(f)
     root = Path(cfg["project_root"])
     sys.path.insert(0, str(root))
-    from glmhmm import FitConfig, SwitchingGLM, DesignConfig
+    from glmhmm import DesignConfig, FitConfig, SwitchingGLM
     from glmhmm.data import raised_cosine_basis
 
     variant = a.variant or cfg.get("analyses", {}).get("primary_variant", "ar0")
@@ -196,7 +196,7 @@ def main() -> int:
     # feature_group() on the stripped feature name, which has no case for
     # 'attack_onset|b0' or 'beh_Idle': both fell through to the 'dyadic'
     # default, so event and behaviour vanished and dyadic was contaminated.
-    grp_of_col = dict(zip(ss.feature_names, ss.feature_groups))
+    grp_of_col = dict(zip(ss.feature_names, ss.feature_groups, strict=True))
     col_groups = np.array([grp_of_col.get(c, "unassigned") for c in filt.columns])
     missing = (col_groups == "unassigned").sum()
     if missing:
@@ -218,10 +218,9 @@ def main() -> int:
     #
     # Neither replaces variance_partition: unique variance is what survives
     # removing the group, which is the quantity that matters for a claim.
-    Wc = m.W[a.state]  # (D, P)
     rms = pd.DataFrame(index=filt.index, columns=groups, dtype=float)
     pvar = pd.DataFrame(index=filt.index, columns=groups, dtype=float)
-    for ci, c in enumerate(filt.index):
+    for c in filt.index:
         for g in groups:
             mk = col_groups == g
             w = filt.loc[c].to_numpy(float)[mk]

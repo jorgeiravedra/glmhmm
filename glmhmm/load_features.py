@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """Load curated per-session feature tables into the `features` dictionary.
 
 Replaces the feats_list1..5 / set-union pattern. That version produced the
@@ -19,9 +18,9 @@ Key differences from the previous script:
 
 Usage
 -----
-    from load_features import load_features, LEGACY_FEATURES, CURATED
+    from glmhmm.load_features import load_features, LEGACY_FEATURES, CURATED
     features, report = load_features(
-        r'S:\\jmig\\feature_processing\\processed_features_unsmoothed',
+        '<feature_processing>/processed_features_unsmoothed',
         columns=CURATED)
     report.to_csv('feature_load_report.csv', index=False)
 """
@@ -203,7 +202,8 @@ OBSERVER = [
 
 # The full set as written by the extraction script, for a one-off check that
 # the dropped columns really are redundant.
-OBSERVER_FULL = OBSERVER + [
+OBSERVER_FULL = [
+    *OBSERVER,
     "dyad2observer sum",
     "dyad2observer diff",
     "resident centroid2observer roc 100 ms",
@@ -307,7 +307,7 @@ def check_observer_redundancy(features: dict, tol: float = 1e-8) -> pd.DataFrame
     out = pd.DataFrame(rows)
     if len(out):
         ok = out[["max_err_sum", "max_err_diff"]].max().max() < tol
-        print(
+        print(  # noqa: T201
             f"exactly redundant: {ok} "
             f"(max abs error {out[['max_err_sum', 'max_err_diff']].max().max():.2e})"
         )
@@ -359,7 +359,7 @@ def _check_engine() -> None:
         ) from None
 
 
-def load_features(
+def load_features(  # noqa: C901
     feats_path: str | Path,
     columns: list[str] | None = None,
     pattern: str = "_obs_",
@@ -451,7 +451,7 @@ def load_features(
                 "schema."
             )
         if verbose:
-            print("WARNING: " + msg + "\n  dropping them from all sessions.")
+            print("WARNING: " + msg + "\n  dropping them from all sessions.")  # noqa: T201
     use = [c for c in columns if c in present_everywhere]
 
     # --- pass 2: data
@@ -492,20 +492,20 @@ def load_features(
         )
     if verbose:
         acc = rep.accepted.fillna(False)
-        print(f"{int(acc.sum())}/{len(rep)} sessions accepted, {len(use)} columns each")
+        print(f"{int(acc.sum())}/{len(rep)} sessions accepted, {len(use)} columns each")  # noqa: T201
         if (~acc).any():
-            print("  rejected:", rep.loc[~acc, ["file", "note"]].to_dict("records")[:5])
+            print("  rejected:", rep.loc[~acc, ["file", "note"]].to_dict("records")[:5])  # noqa: T201
         if acc.any():
             bad = rep.loc[acc & (rep.frac_nan > 0)]
             if len(bad):
-                print(f"  {len(bad)} session(s) contain NaNs; max frac {bad.frac_nan.max():.4f}")
+                print(f"  {len(bad)} session(s) contain NaNs; max frac {bad.frac_nan.max():.4f}")  # noqa: T201
             cst = rep.loc[acc & (rep.n_constant > 0)]
             if len(cst):
                 # A constant column is standardised to zero by
                 # build_sessionset and contributes nothing, but it signals a
                 # tracking or extraction failure worth checking.
-                print(f"  {len(cst)} session(s) have constant column(s)")
-        print("  blocks:", {k: sum(c in use for c in v) for k, v in FEATURE_BLOCKS.items()})
+                print(f"  {len(cst)} session(s) have constant column(s)")  # noqa: T201
+        print("  blocks:", {k: sum(c in use for c in v) for k, v in FEATURE_BLOCKS.items()})  # noqa: T201
     return features, rep
 
 
@@ -529,4 +529,4 @@ if __name__ == "__main__":
     )
     pd.to_pickle(feats, a.out)
     rep.to_csv(a.report, index=False)
-    print(f"wrote {a.out} ({len(feats)} sessions) and {a.report}")
+    print(f"wrote {a.out} ({len(feats)} sessions) and {a.report}")  # noqa: T201

@@ -284,7 +284,7 @@ def run_task(t: dict, cfg: dict, root: Path, G) -> dict:
 
 
 # -------------------------------------------------------------------- main --
-def main() -> int:
+def main() -> int:  # noqa: C901
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True, type=Path)
     ap.add_argument("--build-manifest", action="store_true")

@@ -26,8 +26,18 @@ select = [
 ]
 ignore = [
   "N803", "N806",  # allow X, W, K, T as math-style variable names
+  "N802", "N815",  # same convention in public names: select_K, standardize_X
+  "N812",          # `import glmhmm as G`
+  "SIM300",        # misreads uppercase math variables (T < cfg.min_frames) as constants
+  "RUF046",        # int(round(x)) on numpy scalars: keep the cast, it guarantees a
+                   # Python int for JSON and pickles
+  "PTH123",        # open(path) on a Path is fine; the pathlib rule that matters is
+                   # no os.path / string joins (PTH1xx stays on)
   "D105", "D107",
+  "D400",          # summaries may be questions ("Do the states ...?"); D415 below
+                   # still requires terminal punctuation
 ]
+extend-select = ["D415"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "numpy"

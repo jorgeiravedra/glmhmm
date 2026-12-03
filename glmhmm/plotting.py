@@ -7,11 +7,11 @@ write PDF + PNG. Panel letters are added by the caller or by savefig's
 
 from __future__ import annotations
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
 
-from .config import OKABE_ITO, set_nature_rc, MM
+from .config import MM, OKABE_ITO, set_nature_rc
 
 
 def savefig(fig, path_stem: str, formats=("pdf", "png")) -> list[str]:
@@ -56,7 +56,7 @@ def plot_K_selection(
         fig, ax = plt.subplots(figsize=(45 * MM, 42 * MM))
     else:
         fig = ax.figure
-    for i, (a, g) in enumerate(allr.groupby("animal")):
+    for i, (_, g) in enumerate(allr.groupby("animal")):
         g = g.sort_values("K")
         ax.plot(
             g.K,
@@ -213,9 +213,12 @@ def plot_weight_matrix(wt: pd.DataFrame, region: str, panel: str | None = "d", a
 
 
 def plot_state_behavior(corr: dict, panel: str | None = "e", ax=None):
-    """P(behavior | state). High concentration on one behavior per state means
-    the states are tracking observer behavior or its motion artifact, not
-    encoding regime -- the ARI in the title is the number to read."""
+    """Plot P(behavior | state).
+
+    High concentration on one behavior per state means the states are tracking
+    observer behavior or its motion artifact, not encoding regime -- the ARI
+    in the title is the number to read.
+    """
     set_nature_rc()
     ct = corr["crosstab"]
     if ax is None:

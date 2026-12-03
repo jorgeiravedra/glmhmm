@@ -40,9 +40,9 @@ import pickle
 import sys
 from pathlib import Path
 
+import matplotlib
 import numpy as np
 import pandas as pd
-import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -95,7 +95,7 @@ def sham_cols(df):
     return [c for c in df.columns if str(c).startswith("sham")]
 
 
-def main() -> int:
+def main() -> int:  # noqa: C901
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True, type=Path)
     ap.add_argument(
@@ -268,7 +268,7 @@ def main() -> int:
         sv_df.to_csv(res / "observer_vs_sham.csv", index=False)
         fig, ax = plt.subplots(figsize=(90 * MM, 48 * MM))
         feats_u = sorted(sv_df.feature.unique())
-        for i, f_ in enumerate(feats_u):
+        for i, f_ in enumerate(feats_u):  # noqa: B007 - read by query('@f_')
             v = sv_df.query("feature == @f_").r.to_numpy()
             rng = np.random.default_rng(i)
             ax.scatter(

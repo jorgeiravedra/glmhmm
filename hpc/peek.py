@@ -135,7 +135,7 @@ class Peek:
                 with open(p, "rb") as f:
                     out[p.stem] = pickle.load(f)
             except Exception as e:  # version skew etc.
-                warnings.warn(f"{p.name}: {type(e).__name__}: {e}")
+                warnings.warn(f"{p.name}: {type(e).__name__}: {e}", stacklevel=2)
         self._fits = out
         return out
 
@@ -146,7 +146,7 @@ class Peek:
         between the cluster env and the local one.
         """
         rows = []
-        for stem, rec in self._load_fits(refresh).items():
+        for rec in self._load_fits(refresh).values():
             if rec.get("holdout") == "full" or "skipped" in rec:
                 continue
             if "ll_per_frame" not in rec:

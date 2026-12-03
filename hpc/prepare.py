@@ -21,11 +21,9 @@ import json
 import pickle
 import sys
 import time
-from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 
 
 def load_config(path: Path) -> dict:
@@ -49,16 +47,16 @@ def main() -> int:
     results.mkdir(parents=True, exist_ok=True)
 
     sys.path.insert(0, str(root))
+    import glmhmm
     from glmhmm import (
         DesignConfig,
-        parse_session,
-        audit_lengths,
         audit_alignment,
         audit_effective_n,
+        audit_lengths,
         build_sessionset,
+        parse_session,
         scaling_stability,
     )
-    import glmhmm
 
     print(f"glmhmm {glmhmm.__version__} | numpy {np.__version__}", flush=True)
 

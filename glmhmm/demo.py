@@ -19,18 +19,16 @@ from dataclasses import replace
 import numpy as np
 import pandas as pd
 
-from .config import DesignConfig, FitConfig, BEHAVIOR_GROUPS
-from .data import build_sessionset, audit_alignment, audit_effective_n
-from .model import SwitchingGLM
+from .config import DesignConfig, FitConfig
+from .data import audit_effective_n, build_sessionset
 from .evaluate import (
     select_K,
-    fit_loao,
+    shuffle_control,
+    state_behavior_correspondence,
     state_summary,
     weight_table,
-    state_behavior_correspondence,
-    shuffle_control,
-    variance_partition,
 )
+from .model import SwitchingGLM
 
 REGION_IDS = [
     "PrL (E)",
@@ -78,8 +76,11 @@ FEATURE_NAMES = [
 
 
 def _ou(T, tau_s, fs, rng):
-    """Ornstein-Uhlenbeck trace: sets a controllable autocorrelation time, so
-    effective sample size can be dialed independently of frame count."""
+    """Ornstein-Uhlenbeck trace, unit variance, time constant tau_s.
+
+    Sets a controllable autocorrelation time, so effective sample size can be
+    dialed independently of frame count.
+    """
     a = np.exp(-1.0 / (tau_s * fs))
     x = np.zeros(T)
     s = np.sqrt(1 - a**2)
@@ -129,7 +130,7 @@ def make_synthetic(
     W_INT = rng.standard_normal(len(FEATURE_NAMES)) * 0.9
     W_RES[~is_res] *= 0.1
     W_INT[~is_int] *= 0.1
-    for ai, animal in enumerate(animals):
+    for animal in animals:
         w_res = W_RES * (1 + animal_jitter * rng.standard_normal(W_RES.size))
         w_int = W_INT * (1 + animal_jitter * rng.standard_normal(W_INT.size))
 

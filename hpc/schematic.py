@@ -20,12 +20,11 @@ import argparse
 import json
 from pathlib import Path
 
-import numpy as np
 import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
+from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 
 OKABE_ITO = [
     "#0072B2",

@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import re
 import warnings
-from dataclasses import replace
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
 
-from .config import DesignConfig, BEHAVIOR_GROUPS, OTHER_GROUP, BEHAVIOR_REFERENCE, ATTENTION_LABEL
+from .config import ATTENTION_LABEL, BEHAVIOR_GROUPS, BEHAVIOR_REFERENCE, OTHER_GROUP, DesignConfig
 
 SESSION_RE = re.compile(
     r"^(?P<animal>[^_]+)_[dD](?P<day>\d+)_(?P<cond>[A-Za-z0-9\-]+)_[tT](?P<trial>\d+)$"
@@ -42,7 +41,7 @@ def parse_session(key: str, group_of_animal: dict | None = None) -> dict | None:
 
 # =========================================================== pre-fit audits ==
 def effective_n(x: np.ndarray, fs: float, max_lag_s: float = 30.0) -> float:
-    """n / (1 + 2*sum_k rho_k), summed to the first zero crossing.
+    """N / (1 + 2*sum_k rho_k), summed to the first zero crossing.
 
     The number that decides whether a design of width P is estimable at all.
     For heavily smoothed kinematics this can be two orders of magnitude below
@@ -246,8 +245,8 @@ def audit_session_displacement(
     out = pd.DataFrame(rows)
     if len(out):
         q = out.mean_abs_z.quantile([0.5, 0.9, 0.99]).round(3).to_dict()
-        print(f"mean_abs_z quantiles: {q}")
-        print(
+        print(f"mean_abs_z quantiles: {q}")  # noqa: T201
+        print(  # noqa: T201
             f"n_bouts: median {out.n_bouts.median():.0f}, "
             f"{int((out.n_bouts < 5).sum())} session(s) below 5"
         )
@@ -302,8 +301,10 @@ def raised_cosine_basis(cfg: DesignConfig):
 
 
 def _conv(x: np.ndarray, kern: np.ndarray, lag_lo: int) -> np.ndarray:
-    """y[t] = sum_l kern[l] x[t - l], l from lag_lo. Edge samples are left in
-    place and masked out by _edge_mask."""
+    """Convolve: y[t] = sum_l kern[l] x[t - l], l from lag_lo.
+
+    Edge samples are left in place and masked out by _edge_mask.
+    """
     full = np.convolve(x, kern, mode="full")
     return full[np.arange(x.size) - lag_lo]
 
@@ -317,6 +318,7 @@ def _edge_mask(T: int, lags: np.ndarray) -> np.ndarray:
 
 
 def prune_feature_columns(cols, cfg: DesignConfig) -> list[str]:
+    """Drop label columns, and integrated ('across lags') ones if configured."""
     out = [c for c in cols if "label" not in str(c).lower()]
     if cfg.drop_integrated_features:
         out = [c for c in out if "across lags" not in str(c).lower()]
@@ -375,8 +377,7 @@ def feature_group(col: str) -> str:
 def debounce_labels(
     lab: np.ndarray, min_frames: int, verbose: bool = False
 ) -> tuple[np.ndarray, dict]:
-    """Remove label runs shorter than min_frames, absorbing them into a
-    neighbour.
+    """Remove label runs shorter than min_frames, absorbing them into a neighbour.
 
     The observer-state classifier emits single-frame flickers that are not
     behaviour: at 40 Hz a 3-frame run is 75 ms, and a mouse does not switch
@@ -418,7 +419,7 @@ def debounce_labels(
     # One run is absorbed per pass, so the cap must scale with the number of
     # runs; a fixed small cap silently leaves short runs in place and makes
     # the result insensitive to min_frames.
-    for npass in range(1, n_runs_before + 2):
+    for npass in range(1, n_runs_before + 2):  # noqa: B007 - read after the loop
         starts, stops = runs_of(lab)
         lens = stops - starts
         short = np.flatnonzero(lens < min_frames)
@@ -444,7 +445,7 @@ def debounce_labels(
         n_passes=int(npass),
     )
     if verbose:
-        print(
+        print(  # noqa: T201
             f"  debounce: {n_changed} frames ({stats['frac_changed']:.2%}), "
             f"{n_runs_before} -> {s1.size} runs"
         )
@@ -503,14 +504,14 @@ def behavior_bout_stats(
         lab = align_labels(lab_raw, T, cfg.label_align)
         if cfg.min_state_frames > 1:
             lab, _ = debounce_labels(lab, cfg.min_state_frames)
-        Zb, nm_b, assign = behavior_onehot(lab)
+        _, nm_b, assign = behavior_onehot(lab)
         mask = _edge_mask(T, lags)
         # Iterate over EVERY group, including the dropped reference. The
         # reference is not a design column, but it is the attending state and
         # its bout structure is the one that matters most; reporting only the
         # one-hot columns hides it.
         in_design = {n[len("beh_") :] for n in nm_b}
-        for g in list(BEHAVIOR_GROUPS) + [OTHER_GROUP]:
+        for g in [*BEHAVIOR_GROUPS, OTHER_GROUP]:
             z = (assign == g).astype(float)
             e = np.flatnonzero(np.diff(z) != 0) + 1
             st = np.concatenate([[0], e])
@@ -581,7 +582,7 @@ def behavior_onehot(
         [lut.get(int(v), OTHER_GROUP) if np.isfinite(v) else OTHER_GROUP for v in lab],
         dtype=object,
     )
-    names = [g for g in list(groups) + [OTHER_GROUP] if g != reference]
+    names = [g for g in [*groups, OTHER_GROUP] if g != reference]
     Z = np.column_stack([(assign == g).astype(float) for g in names])
     return Z, [f"beh_{g}" for g in names], assign
 
@@ -608,7 +609,8 @@ def drift_basis(T: int, cfg: DesignConfig) -> tuple[np.ndarray, list[str]]:
             f"drift basis knot spacing {eff_knot_s:.1f} s is only "
             f"{eff_knot_s / window_s:.1f}x the {window_s:.1f} s filter window; "
             "the drift block may absorb kinematic variance. Lower "
-            "n_drift_basis or shorten the lag window."
+            "n_drift_basis or shorten the lag window.",
+            stacklevel=2,
         )
     centers = np.linspace(0, T - 1, n)
     width = 2.0 * (centers[1] - centers[0]) if n > 1 else T
@@ -623,8 +625,11 @@ def drift_basis(T: int, cfg: DesignConfig) -> tuple[np.ndarray, list[str]]:
 
 
 def _center_scale(A: np.ndarray, how: str) -> tuple[np.ndarray, np.ndarray]:
-    """Column center and scale. 'robust' uses median / 1.4826*MAD, which
-    stops a single transient setting the scale for a whole session."""
+    """Column center and scale.
+
+    'robust' uses median / 1.4826*MAD, which stops a single transient setting
+    the scale for a whole session.
+    """
     if how == "robust":
         c = np.median(A, axis=0)
         s = 1.4826 * np.median(np.abs(A - c), axis=0)
@@ -709,13 +714,16 @@ class SessionSet:
 
     @property
     def n_sessions(self) -> int:
+        """Number of sessions retained in the design."""
         return len(self.session_keys)
 
     @property
     def n_animals(self) -> int:
+        """Number of distinct animals (the unit of cross-validation)."""
         return int(np.unique(self.animal).size)
 
     def summary(self) -> pd.DataFrame:
+        """Frames and sessions per animal."""
         return (
             pd.DataFrame(dict(animal=self.animal, seq=self.seq_id))
             .groupby("animal")
@@ -723,6 +731,7 @@ class SessionSet:
         )
 
     def design_report(self) -> pd.Series:
+        """Design size (frames, predictors, sessions, animals) and columns per group."""
         return pd.Series(
             {
                 "n_frames": len(self.X),
@@ -734,7 +743,7 @@ class SessionSet:
         )
 
 
-def build_sessionset(
+def build_sessionset(  # noqa: C901
     keys,
     full_data,
     features,
@@ -777,7 +786,8 @@ def build_sessionset(
         warnings.warn(
             "session_covariates are constant within a session, so "
             "standardize_X=True will centre them to exactly zero and the "
-            "block will contribute nothing. Set standardize_X=False."
+            "block will contribute nothing. Set standardize_X=False.",
+            stacklevel=2,
         )
     Xs, Ys, seqs, anims, behs, states, keys_kept = [], [], [], [], [], [], []
     debounce_frac: list[float] = []
@@ -930,7 +940,7 @@ def build_sessionset(
                     onsets = [("Any", chg)]
                 else:
                     onsets = []
-                    for g in list(BEHAVIOR_GROUPS) + [OTHER_GROUP]:
+                    for g in [*BEHAVIOR_GROUPS, OTHER_GROUP]:
                         z = (assign == g).astype(float)
                         on = np.zeros_like(z)
                         on[np.diff(z, prepend=z[0]) > 0] = 1.0
@@ -979,7 +989,7 @@ def build_sessionset(
             gmask = np.isin(np.asarray(gp), sorted(tgt))
             if gmask.any():
                 X = np.column_stack([X, X[:, gmask] * att[:, None]])
-                nm += [f"att*{n}" for n, m in zip(list(nm), gmask) if m]
+                nm += [f"att*{n}" for n, m in zip(list(nm), gmask, strict=True) if m]
                 gp += ["gated"] * int(gmask.sum())
 
         # Autoregressive block: one lag set per region, so each signal carries
@@ -1060,13 +1070,13 @@ def build_sessionset(
         keys_kept.append(k)
 
     if verbose and skipped:
-        print(
+        print(  # noqa: T201
             f"  skipped {len(skipped)}/{len(keys)} sessions: "
             f"{pd.Series(list(skipped.values())).value_counts().to_dict()}"
         )
     if not Xs:
         if verbose:
-            print("  no usable sessions")
+            print("  no usable sessions")  # noqa: T201
         return None
 
     X_all = np.vstack(Xs)
@@ -1086,9 +1096,9 @@ def build_sessionset(
     # comparable across sessions.
     live = X_all.std(axis=0) > 1e-12
     if not live.all():
-        dead = [n for n, ok in zip(names, live) if not ok]
+        dead = [n for n, ok in zip(names, live, strict=True) if not ok]
         X_all = X_all[:, live]
-        names = [n for n, ok in zip(names, live) if ok]
+        names = [n for n, ok in zip(names, live, strict=True) if ok]
         # np.asarray, not a list comprehension: SessionSet.feature_groups is
         # typed as ndarray and variance_partition does `ss.feature_groups
         # != grp` to build its knockout mask. On a list that comparison
@@ -1098,11 +1108,11 @@ def build_sessionset(
             by_g = pd.Series(
                 [feature_group(d) if not d.startswith("beh_") else "behavior" for d in dead]
             ).value_counts()
-            print(
+            print(  # noqa: T201
                 f"  dropped {len(dead)} constant column(s) from the pooled "
                 f"design: {by_g.to_dict()}"
             )
-            print(f"    {dead[:8]}{' ...' if len(dead) > 8 else ''}")
+            print(f"    {dead[:8]}{' ...' if len(dead) > 8 else ''}")  # noqa: T201
 
     ss = SessionSet(
         X=X_all,
@@ -1117,12 +1127,12 @@ def build_sessionset(
         state_obs=np.concatenate(states),
     )
     if verbose:
-        print(
+        print(  # noqa: T201
             f"  built: {len(ss.X)} frames x {ss.X.shape[1]} predictors, "
             f"{ss.n_sessions} sessions, {ss.n_animals} animals"
         )
         if debounce_frac:
-            print(
+            print(  # noqa: T201
                 f"  debounce (min_state_frames={cfg.min_state_frames}): "
                 f"median {np.median(debounce_frac):.2%} of label frames "
                 f"changed, max {np.max(debounce_frac):.2%}"

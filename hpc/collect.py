@@ -35,7 +35,7 @@ import numpy as np
 import pandas as pd
 
 
-def main() -> int:
+def main() -> int:  # noqa: C901
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True, type=Path)
     ap.add_argument("--skip-controls", action="store_true")
@@ -45,7 +45,7 @@ def main() -> int:
         cfg = json.load(f)
     root = Path(cfg["project_root"])
     sys.path.insert(0, str(root))
-    from glmhmm import FitConfig, variance_partition, shuffle_control
+    from glmhmm import FitConfig, shuffle_control, variance_partition
 
     fits_dir = root / "work" / "fits"
     res = root / "results"

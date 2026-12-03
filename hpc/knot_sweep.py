@@ -115,7 +115,7 @@ def run_task(t: dict, cfg: dict, root: Path) -> dict:
         features = {k.strip(): v for k, v in pickle.load(f).items()}
     with open(root / cfg["data"]["labels"], "rb") as f:
         labels = {k.strip(): v for k, v in pickle.load(f).items()}
-    goa = {a: g for g, l in cfg["animals"].items() for a in l}
+    goa = {a: g for g, members in cfg["animals"].items() for a in members}
     sf = cfg["session_filter"]
     keys = [
         k
@@ -187,7 +187,7 @@ def run_task(t: dict, cfg: dict, root: Path) -> dict:
     return rec
 
 
-def main() -> int:
+def main() -> int:  # noqa: C901
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True, type=Path)
     ap.add_argument("--build-manifest", action="store_true")
