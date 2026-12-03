@@ -1,4 +1,5 @@
 """Configuration objects, behavior grouping, and figure defaults."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -10,17 +11,17 @@ from dataclasses import dataclass
 # bin. Confirm also that label 4 is the barrier-directed attention class --
 # it carries ~43% of frames and is the behaviorally focal one.
 BEHAVIOR_GROUPS: dict[str, list[int]] = {
-    'Self-directed': [0, 3],      # grooming, scratching
-    'Idle':          [5],         # still
-    'Exploratory':   [1, 2, 6],   # investigate, rearing, turning
-    'Sniffing':      [4],         # barrier-directed attention
+    "Self-directed": [0, 3],  # grooming, scratching
+    "Idle": [5],  # still
+    "Exploratory": [1, 2, 6],  # investigate, rearing, turning
+    "Sniffing": [4],  # barrier-directed attention
 }
-OTHER_GROUP = 'Other'
+OTHER_GROUP = "Other"
 
 # Reference level dropped from the one-hot, so it is not collinear with the
 # per-state bias. Sniffing/attention is the modal and focal class, so every
 # other group's weight reads as a contrast against attending.
-BEHAVIOR_REFERENCE = 'Sniffing'
+BEHAVIOR_REFERENCE = "Sniffing"
 
 ATTENTION_LABEL = 4
 
@@ -304,6 +305,7 @@ class DesignConfig:
     min_frames_per_session
         Sessions with fewer usable frames are dropped (and reported).
     """
+
     fs: float = 40.0
     lag_min_s: float = -1.5
     lag_max_s: float = 2.0
@@ -311,20 +313,20 @@ class DesignConfig:
     n_ar: int = 2
     drop_integrated_features: bool = False
     include_behavior: bool = True
-    behavior_encoding: str = 'groups'   # 'groups' | 'binary'
+    behavior_encoding: str = "groups"  # 'groups' | 'binary'
     behavior_basis: bool = False
     behavior_transitions: bool | str = False  # False | True/'groups' | 'any'
-    behavior_n_basis: int | None = None   # None -> n_basis; see docstring
+    behavior_n_basis: int | None = None  # None -> n_basis; see docstring
     include_event: bool = True
-    gate_by_attention: str = 'none'   # none | stimulus | all
-    standardize_within_session: bool = True   # master switch
-    standardize_X: bool = False               # see docstring
+    gate_by_attention: str = "none"  # none | stimulus | all
+    standardize_within_session: bool = True  # master switch
+    standardize_X: bool = False  # see docstring
     standardize_Y: bool = True
     session_covariates: tuple = ()
-    label_align: str = 'tail'        # 'tail' | 'head'
+    label_align: str = "tail"  # 'tail' | 'head'
     max_label_excess: int = 6000
-    scaling: str = 'zscore'          # 'zscore' | 'robust'
-    n_drift_basis: int = 0           # 0 disables; try 8-15 for a 9-min session
+    scaling: str = "zscore"  # 'zscore' | 'robust'
+    n_drift_basis: int = 0  # 0 disables; try 8-15 for a 9-min session
     drift_knot_s: float = 45.0
     min_state_frames: int = 0
     min_attack_bouts: int = 0
@@ -440,6 +442,7 @@ class FitConfig:
     seed
         Restart seeding. Fixed by default for reproducibility.
     """
+
     n_states: int = 3
     ridge: float = 10.0
     n_restarts: int = 5
@@ -450,7 +453,7 @@ class FitConfig:
     share_weights: bool = False
     rank: int | None = None
     observed_state: bool = False
-    penalty: str = 'l2'                    # 'l2' | 'elasticnet'
+    penalty: str = "l2"  # 'l2' | 'elasticnet'
     l1_ratio: float = 0.5
     l1_alphas: tuple = ()
     max_cd_iter: int = 500
@@ -462,8 +465,16 @@ class FitConfig:
 
 # ----------------------------------------------------------------- figures --
 # Okabe-Ito: colorblind-safe qualitative palette.
-OKABE_ITO = ['#0072B2', '#D55E00', '#009E73', '#CC79A7',
-             '#E69F00', '#56B4E9', '#F0E442', '#000000']
+OKABE_ITO = [
+    "#0072B2",
+    "#D55E00",
+    "#009E73",
+    "#CC79A7",
+    "#E69F00",
+    "#56B4E9",
+    "#F0E442",
+    "#000000",
+]
 
 
 def set_nature_rc(scale: float = 1.0) -> None:
@@ -474,32 +485,35 @@ def set_nature_rc(scale: float = 1.0) -> None:
     Single-column width is 89 mm, double is 183 mm.
     """
     import matplotlib as mpl
-    mpl.rcParams.update({
-        'font.family': 'sans-serif',
-        'font.sans-serif': ['Arial', 'Helvetica', 'DejaVu Sans'],
-        'font.size': 7 * scale,
-        'axes.labelsize': 7 * scale,
-        'axes.titlesize': 7 * scale,
-        'xtick.labelsize': 6 * scale,
-        'ytick.labelsize': 6 * scale,
-        'legend.fontsize': 6 * scale,
-        'axes.linewidth': 0.5,
-        'xtick.major.width': 0.5,
-        'ytick.major.width': 0.5,
-        'xtick.major.size': 2.0,
-        'ytick.major.size': 2.0,
-        'lines.linewidth': 0.9,
-        'axes.spines.top': False,
-        'axes.spines.right': False,
-        'legend.frameon': False,
-        'pdf.fonttype': 42,
-        'ps.fonttype': 42,
-        'svg.fonttype': 'none',
-        'figure.dpi': 150,
-        'savefig.dpi': 600,
-        'savefig.bbox': 'tight',
-        'savefig.pad_inches': 0.01,
-    })
+
+    mpl.rcParams.update(
+        {
+            "font.family": "sans-serif",
+            "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
+            "font.size": 7 * scale,
+            "axes.labelsize": 7 * scale,
+            "axes.titlesize": 7 * scale,
+            "xtick.labelsize": 6 * scale,
+            "ytick.labelsize": 6 * scale,
+            "legend.fontsize": 6 * scale,
+            "axes.linewidth": 0.5,
+            "xtick.major.width": 0.5,
+            "ytick.major.width": 0.5,
+            "xtick.major.size": 2.0,
+            "ytick.major.size": 2.0,
+            "lines.linewidth": 0.9,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "legend.frameon": False,
+            "pdf.fonttype": 42,
+            "ps.fonttype": 42,
+            "svg.fonttype": "none",
+            "figure.dpi": 150,
+            "savefig.dpi": 600,
+            "savefig.bbox": "tight",
+            "savefig.pad_inches": 0.01,
+        }
+    )
 
 
 MM = 1.0 / 25.4  # mm -> inches

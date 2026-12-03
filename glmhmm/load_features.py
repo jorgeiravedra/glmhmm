@@ -25,6 +25,7 @@ Usage
         columns=CURATED)
     report.to_csv('feature_load_report.csv', index=False)
 """
+
 from __future__ import annotations
 
 import re
@@ -35,7 +36,7 @@ import pandas as pd
 
 try:
     import pyarrow.parquet as pq
-except ImportError:                       # schema check falls back to pandas
+except ImportError:  # schema check falls back to pandas
     pq = None
 
 
@@ -65,10 +66,10 @@ except ImportError:                       # schema check falls back to pandas
 # a small cage is bounded by the arena rather than by behaviour, so the
 # column saturates and carries little.
 LOCOMOTION = [
-    'resident centroid roc 100 ms',
-    'intruder centroid roc 100 ms',
-    'resident centroid roc 500 ms',
-    'intruder centroid roc 500 ms',
+    "resident centroid roc 100 ms",
+    "intruder centroid roc 100 ms",
+    "resident centroid roc 500 ms",
+    "intruder centroid roc 500 ms",
 ]
 
 # Head and tailbase speed as RAW quantities rather than their difference.
@@ -79,25 +80,25 @@ LOCOMOTION = [
 # CONTRAST between the two fitted filters, exactly as pursuit/flight is read
 # from the resident/intruder speed contrast.
 SEGMENT_SPEEDS = [
-    'resident head roc 100 ms',
-    'intruder head roc 100 ms',
-    'resident tti roc 100 ms',
-    'intruder tti roc 100 ms',
+    "resident head roc 100 ms",
+    "intruder head roc 100 ms",
+    "resident tti roc 100 ms",
+    "intruder tti roc 100 ms",
 ]
 
 POSTURE = [
-    'resident tti2head',              # body elongation
-    'intruder tti2head',
-    'resident centroid2nose angle',   # head-body axis
-    'intruder centroid2nose angle',
+    "resident tti2head",  # body elongation
+    "intruder tti2head",
+    "resident centroid2nose angle",  # head-body axis
+    "intruder centroid2nose angle",
 ]
 
 # =============================================================== dyadic ====
 DISTANCES = [
-    'proximity',
-    'resident2intruder head-head',
-    'resident2intruder head-tti',     # asymmetric: nose-to-tail, role-specific
-    'intruder2resident head-tti',
+    "proximity",
+    "resident2intruder head-head",
+    "resident2intruder head-tti",  # asymmetric: nose-to-tail, role-specific
+    "intruder2resident head-tti",
 ]
 
 # Signed and unsigned change in inter-animal distance. The signed version is
@@ -105,13 +106,13 @@ DISTANCES = [
 # changing in either direction, which is NOT in the linear span of the signed
 # one and so adds real information. Two windows, fast and bout-scale.
 APPROACH = [
-    'proximity roc 100 ms',
-    'proximity abs roc 500 ms',
+    "proximity roc 100 ms",
+    "proximity abs roc 500 ms",
 ]
 
 ORIENTATIONS = [
-    'resident2intruder head2centroid angle',
-    'intruder2resident head2centroid angle',
+    "resident2intruder head2centroid angle",
+    "intruder2resident head2centroid angle",
 ]
 
 # Lag-integrated columns, restored -- but only the NONLINEAR ones.
@@ -130,8 +131,8 @@ ORIENTATIONS = [
 # maximally exposed to -- which is the property that motivated restoring this
 # block at all.
 INTEGRATED = [
-    'proximity median across lags',
-    'resident2intruder head-head median across lags',
+    "proximity median across lags",
+    "resident2intruder head-head median across lags",
 ]
 
 # ============================================================== removed ====
@@ -151,20 +152,20 @@ INTEGRATED = [
 #     the few features here with an acoustic correlate; if the audition
 #     hypothesis is pursued it should come back.
 DEPRECATED = [
-    'ious',
-    'resident centroid roc 100 ms sum across lags',
-    'intruder centroid roc 100 ms sum across lags',
-    'resident head roc 100 ms sum across lags',
-    'intruder head roc 100 ms sum across lags',
-    'proximity roc 100 ms sum across lags',
-    'resident centroid roc 2000 ms',
-    'intruder centroid roc 2000 ms',
-    'centroid roc differential 100 ms',
-    'head roc differential 100 ms',
-    'resident head vs tti roc 100 ms',
-    'intruder head vs tti roc 100 ms',
-    'resident avg tail roc 50 ms',
-    'intruder avg tail roc 50 ms',
+    "ious",
+    "resident centroid roc 100 ms sum across lags",
+    "intruder centroid roc 100 ms sum across lags",
+    "resident head roc 100 ms sum across lags",
+    "intruder head roc 100 ms sum across lags",
+    "proximity roc 100 ms sum across lags",
+    "resident centroid roc 2000 ms",
+    "intruder centroid roc 2000 ms",
+    "centroid roc differential 100 ms",
+    "head roc differential 100 ms",
+    "resident head vs tti roc 100 ms",
+    "intruder head vs tti roc 100 ms",
+    "resident avg tail roc 50 ms",
+    "intruder avg tail roc 50 ms",
 ]
 
 # Observer-referenced. The platform is not tracked; these are distances to an
@@ -193,21 +194,21 @@ DEPRECATED = [
 # because bearing is a different quantity from range: if the platform affords
 # a restricted field of view, where the fight is matters as well as how far.
 OBSERVER = [
-    'resident centroid2observer',
-    'intruder centroid2observer',
-    'dyad2observer min',
-    'resident head2observer angle',
-    'intruder head2observer angle',
+    "resident centroid2observer",
+    "intruder centroid2observer",
+    "dyad2observer min",
+    "resident head2observer angle",
+    "intruder head2observer angle",
 ]
 
 # The full set as written by the extraction script, for a one-off check that
 # the dropped columns really are redundant.
 OBSERVER_FULL = OBSERVER + [
-    'dyad2observer sum',
-    'dyad2observer diff',
-    'resident centroid2observer roc 100 ms',
-    'intruder centroid2observer roc 100 ms',
-    'dyad2observer sum roc 100 ms',
+    "dyad2observer sum",
+    "dyad2observer diff",
+    "resident centroid2observer roc 100 ms",
+    "intruder centroid2observer roc 100 ms",
+    "dyad2observer sum roc 100 ms",
 ]
 
 # Mirrored left-edge control. Observer features are the ONLY ones in this set
@@ -218,32 +219,65 @@ OBSERVER_FULL = OBSERVER + [
 # Run sham ONCE as its own variant to establish that arena position is not a
 # confound, then drop it from production fits. Carrying ten control columns in
 # every model costs design width for a comparison you only need to make once.
-SHAM = ['sham ' + c for c in OBSERVER]
-SHAM_FULL = ['sham ' + c for c in OBSERVER_FULL]
+SHAM = ["sham " + c for c in OBSERVER]
+SHAM_FULL = ["sham " + c for c in OBSERVER_FULL]
 
 # Production set: trimmed observer block, no sham.
-CURATED = (LOCOMOTION + SEGMENT_SPEEDS + POSTURE + DISTANCES
-           + APPROACH + ORIENTATIONS + INTEGRATED + OBSERVER)
+CURATED = (
+    LOCOMOTION
+    + SEGMENT_SPEEDS
+    + POSTURE
+    + DISTANCES
+    + APPROACH
+    + ORIENTATIONS
+    + INTEGRATED
+    + OBSERVER
+)
 
 # With the sham control, for the arena-position check.
 CURATED_WITH_SHAM = CURATED + SHAM
 
 # Everything the extraction script writes, including the redundant columns.
-CURATED_FULL = (LOCOMOTION + SEGMENT_SPEEDS + POSTURE + DISTANCES + APPROACH
-                + ORIENTATIONS + INTEGRATED + OBSERVER_FULL + SHAM_FULL)
+CURATED_FULL = (
+    LOCOMOTION
+    + SEGMENT_SPEEDS
+    + POSTURE
+    + DISTANCES
+    + APPROACH
+    + ORIENTATIONS
+    + INTEGRATED
+    + OBSERVER_FULL
+    + SHAM_FULL
+)
 
 # The previous script's union of feats_list1..5, for exact reproduction.
-LEGACY_FEATURES = sorted(set(
-    DISTANCES + ORIENTATIONS + POSTURE
-    + ['resident centroid roc 100 ms', 'intruder centroid roc 100 ms',
-       'resident head roc 100 ms', 'intruder head roc 100 ms',
-       'proximity roc 100 ms']
-    + [c for c in DEPRECATED if 'across lags' in c or c == 'ious']))
+LEGACY_FEATURES = sorted(
+    set(
+        DISTANCES
+        + ORIENTATIONS
+        + POSTURE
+        + [
+            "resident centroid roc 100 ms",
+            "intruder centroid roc 100 ms",
+            "resident head roc 100 ms",
+            "intruder head roc 100 ms",
+            "proximity roc 100 ms",
+        ]
+        + [c for c in DEPRECATED if "across lags" in c or c == "ious"]
+    )
+)
 
-FEATURE_BLOCKS = dict(locomotion=LOCOMOTION, segment_speeds=SEGMENT_SPEEDS,
-                      posture=POSTURE, distances=DISTANCES,
-                      approach=APPROACH, orientations=ORIENTATIONS,
-                      integrated=INTEGRATED, observer=OBSERVER, sham=SHAM)
+FEATURE_BLOCKS = dict(
+    locomotion=LOCOMOTION,
+    segment_speeds=SEGMENT_SPEEDS,
+    posture=POSTURE,
+    distances=DISTANCES,
+    approach=APPROACH,
+    orientations=ORIENTATIONS,
+    integrated=INTEGRATED,
+    observer=OBSERVER,
+    sham=SHAM,
+)
 
 
 def check_observer_redundancy(features: dict, tol: float = 1e-8) -> pd.DataFrame:
@@ -256,25 +290,34 @@ def check_observer_redundancy(features: dict, tol: float = 1e-8) -> pd.DataFrame
     rows = []
     for k, d in features.items():
         c = d.columns
-        if {'dyad2observer sum', 'resident centroid2observer',
-            'intruder centroid2observer'} <= set(c):
-            r = d['resident centroid2observer'].to_numpy()
-            i = d['intruder centroid2observer'].to_numpy()
-            rows.append(dict(
-                session=k,
-                max_err_sum=float(np.abs(d['dyad2observer sum'] - (r + i)).max()),
-                max_err_diff=float(np.abs(d['dyad2observer diff'] - (r - i)).max())))
+        if {
+            "dyad2observer sum",
+            "resident centroid2observer",
+            "intruder centroid2observer",
+        } <= set(c):
+            r = d["resident centroid2observer"].to_numpy()
+            i = d["intruder centroid2observer"].to_numpy()
+            rows.append(
+                dict(
+                    session=k,
+                    max_err_sum=float(np.abs(d["dyad2observer sum"] - (r + i)).max()),
+                    max_err_diff=float(np.abs(d["dyad2observer diff"] - (r - i)).max()),
+                )
+            )
     out = pd.DataFrame(rows)
     if len(out):
-        ok = (out[['max_err_sum', 'max_err_diff']].max().max() < tol)
-        print(f'exactly redundant: {ok} '
-              f'(max abs error {out[["max_err_sum","max_err_diff"]].max().max():.2e})')
+        ok = out[["max_err_sum", "max_err_diff"]].max().max() < tol
+        print(
+            f"exactly redundant: {ok} "
+            f"(max abs error {out[['max_err_sum', 'max_err_diff']].max().max():.2e})"
+        )
     return out
 
 
 # ================================================================ loading ===
 SESSION_RE = re.compile(
-    r'^(?P<animal>[^_]+)_[dD](?P<day>\d+)_(?P<cond>[A-Za-z0-9\-]+)_[tT](?P<trial>\d+)')
+    r"^(?P<animal>[^_]+)_[dD](?P<day>\d+)_(?P<cond>[A-Za-z0-9\-]+)_[tT](?P<trial>\d+)"
+)
 
 
 def session_key(filename: str) -> str | None:
@@ -304,24 +347,26 @@ def _check_engine() -> None:
     if pq is not None:
         return
     try:
-        import fastparquet            # noqa: F401
+        import fastparquet  # noqa: F401
     except ImportError:
         raise ImportError(
-            'no parquet engine available. Install one into this environment '
-            'from the LOGIN node (compute nodes have no internet), with all '
-            'OnDemand sessions closed:\n'
-            '    conda activate glmhmm\n'
-            '    conda install -c conda-forge pyarrow\n'
-            'then start a new session -- a running one will not see it.'
+            "no parquet engine available. Install one into this environment "
+            "from the LOGIN node (compute nodes have no internet), with all "
+            "OnDemand sessions closed:\n"
+            "    conda activate glmhmm\n"
+            "    conda install -c conda-forge pyarrow\n"
+            "then start a new session -- a running one will not see it."
         ) from None
 
 
-def load_features(feats_path: str | Path,
-                  columns: list[str] | None = None,
-                  pattern: str = '_obs_',
-                  require: str = 'zscored',
-                  strict: bool = True,
-                  verbose: bool = True) -> tuple[dict, pd.DataFrame]:
+def load_features(
+    feats_path: str | Path,
+    columns: list[str] | None = None,
+    pattern: str = "_obs_",
+    require: str = "zscored",
+    strict: bool = True,
+    verbose: bool = True,
+) -> tuple[dict, pd.DataFrame]:
     """Read curated columns from every matching parquet into a dictionary.
 
     Parameters
@@ -345,12 +390,13 @@ def load_features(feats_path: str | Path,
     """
     columns = list(CURATED if columns is None else columns)
     root = Path(feats_path)
-    files = sorted(p for p in root.iterdir()
-                   if p.suffix == '.parquet'
-                   and require in p.name and pattern in p.name)
+    files = sorted(
+        p
+        for p in root.iterdir()
+        if p.suffix == ".parquet" and require in p.name and pattern in p.name
+    )
     if not files:
-        raise FileNotFoundError(
-            f'no parquet files matching {require!r} and {pattern!r} in {root}')
+        raise FileNotFoundError(f"no parquet files matching {require!r} and {pattern!r} in {root}")
 
     # --- pass 1: schema. Resolve the column set BEFORE reading any data, so a
     # single bad session cannot produce a dictionary with ragged schemas.
@@ -361,35 +407,51 @@ def load_features(feats_path: str | Path,
         try:
             cols = parquet_columns(p)
         except Exception as e:
-            rows.append(dict(file=p.name, key=session_key(p.name), ok=False,
-                             note=f'unreadable: {type(e).__name__}'))
+            rows.append(
+                dict(
+                    file=p.name,
+                    key=session_key(p.name),
+                    ok=False,
+                    note=f"unreadable: {type(e).__name__}",
+                )
+            )
             continue
         n_read += 1
         missing = want - cols
         present_everywhere -= missing
-        rows.append(dict(file=p.name, key=session_key(p.name), ok=True,
-                         n_missing=len(missing),
-                         missing=';'.join(sorted(missing)[:6])))
+        rows.append(
+            dict(
+                file=p.name,
+                key=session_key(p.name),
+                ok=True,
+                n_missing=len(missing),
+                missing=";".join(sorted(missing)[:6]),
+            )
+        )
 
     if n_read == 0:
         # Every schema read failed. Reporting a clean column set here would be
         # a lie -- present_everywhere was never narrowed.
-        notes = [r.get('note', '') for r in rows if not r.get('ok')]
+        notes = [r.get("note", "") for r in rows if not r.get("ok")]
         raise RuntimeError(
-            f'could not read the schema of any of the {len(files)} files in '
-            f'{root}. First error: {notes[0] if notes else "unknown"}')
+            f"could not read the schema of any of the {len(files)} files in "
+            f"{root}. First error: {notes[0] if notes else 'unknown'}"
+        )
 
     dropped = want - present_everywhere
     if dropped:
-        msg = (f'{len(dropped)} requested column(s) absent from at least one '
-               f'session: {sorted(dropped)[:10]}')
+        msg = (
+            f"{len(dropped)} requested column(s) absent from at least one "
+            f"session: {sorted(dropped)[:10]}"
+        )
         if strict:
             raise KeyError(
-                msg + '\nRe-extract those sessions, or pass strict=False to '
-                'drop these columns from every session and keep a constant '
-                'schema.')
+                msg + "\nRe-extract those sessions, or pass strict=False to "
+                "drop these columns from every session and keep a constant "
+                "schema."
+            )
         if verbose:
-            print('WARNING: ' + msg + '\n  dropping them from all sessions.')
+            print("WARNING: " + msg + "\n  dropping them from all sessions.")
     use = [c for c in columns if c in present_everywhere]
 
     # --- pass 2: data
@@ -398,69 +460,73 @@ def load_features(feats_path: str | Path,
         key = session_key(p.name)
         row = dict(file=p.name, key=key)
         if key is None:
-            row.update(accepted=False, note='unparseable filename')
+            row.update(accepted=False, note="unparseable filename")
             report.append(row)
             continue
         if key in features:
-            row.update(accepted=False, note='duplicate session key')
+            row.update(accepted=False, note="duplicate session key")
             report.append(row)
             continue
         try:
             df = pd.read_parquet(p, columns=use)
         except Exception as e:
-            row.update(accepted=False, note=f'{type(e).__name__}: {e}')
+            row.update(accepted=False, note=f"{type(e).__name__}: {e}")
             report.append(row)
             continue
         arr = df.to_numpy(dtype=float, copy=False)
-        row.update(accepted=True, n_frames=len(df), n_cols=df.shape[1],
-                   n_nan=int(np.isnan(arr).sum()),
-                   frac_nan=float(np.isnan(arr).mean()),
-                   n_constant=int((df.nunique(dropna=False) <= 1).sum()))
+        row.update(
+            accepted=True,
+            n_frames=len(df),
+            n_cols=df.shape[1],
+            n_nan=int(np.isnan(arr).sum()),
+            frac_nan=float(np.isnan(arr).mean()),
+            n_constant=int((df.nunique(dropna=False) <= 1).sum()),
+        )
         features[key] = df
         report.append(row)
 
     rep = pd.DataFrame(report)
     if not features:
         raise RuntimeError(
-            f'no sessions were loaded from {root}; see the returned report '
-            'for per-file reasons.')
+            f"no sessions were loaded from {root}; see the returned report for per-file reasons."
+        )
     if verbose:
         acc = rep.accepted.fillna(False)
-        print(f'{int(acc.sum())}/{len(rep)} sessions accepted, '
-              f'{len(use)} columns each')
+        print(f"{int(acc.sum())}/{len(rep)} sessions accepted, {len(use)} columns each")
         if (~acc).any():
-            print('  rejected:', rep.loc[~acc, ['file', 'note']]
-                  .to_dict('records')[:5])
+            print("  rejected:", rep.loc[~acc, ["file", "note"]].to_dict("records")[:5])
         if acc.any():
             bad = rep.loc[acc & (rep.frac_nan > 0)]
             if len(bad):
-                print(f'  {len(bad)} session(s) contain NaNs; '
-                      f'max frac {bad.frac_nan.max():.4f}')
+                print(f"  {len(bad)} session(s) contain NaNs; max frac {bad.frac_nan.max():.4f}")
             cst = rep.loc[acc & (rep.n_constant > 0)]
             if len(cst):
                 # A constant column is standardised to zero by
                 # build_sessionset and contributes nothing, but it signals a
                 # tracking or extraction failure worth checking.
-                print(f'  {len(cst)} session(s) have constant column(s)')
-        print('  blocks:', {k: sum(c in use for c in v)
-                            for k, v in FEATURE_BLOCKS.items()})
+                print(f"  {len(cst)} session(s) have constant column(s)")
+        print("  blocks:", {k: sum(c in use for c in v) for k, v in FEATURE_BLOCKS.items()})
     return features, rep
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     import argparse
+
     ap = argparse.ArgumentParser()
-    ap.add_argument('path')
-    ap.add_argument('--out', default='features.pickle')
-    ap.add_argument('--report', default='feature_load_report.csv')
-    ap.add_argument('--legacy', action='store_true',
-                    help='load the previous column set, without observer features')
-    ap.add_argument('--no-strict', action='store_true')
+    ap.add_argument("path")
+    ap.add_argument("--out", default="features.pickle")
+    ap.add_argument("--report", default="feature_load_report.csv")
+    ap.add_argument(
+        "--legacy",
+        action="store_true",
+        help="load the previous column set, without observer features",
+    )
+    ap.add_argument("--no-strict", action="store_true")
     a = ap.parse_args()
 
     feats, rep = load_features(
-        a.path, columns=LEGACY_FEATURES if a.legacy else CURATED,
-        strict=not a.no_strict)
+        a.path, columns=LEGACY_FEATURES if a.legacy else CURATED, strict=not a.no_strict
+    )
     pd.to_pickle(feats, a.out)
     rep.to_csv(a.report, index=False)
-    print(f'wrote {a.out} ({len(feats)} sessions) and {a.report}')
+    print(f"wrote {a.out} ({len(feats)} sessions) and {a.report}")

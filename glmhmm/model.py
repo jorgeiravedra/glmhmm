@@ -8,6 +8,7 @@ log-densities and posteriors are padded, and those are padded in
 length-bucketed batches so the padding waste stays bounded. Peak extra
 memory is O(T_total * K) plus one batch of O(S_b * Tmax_b * K).
 """
+
 from __future__ import annotations
 
 import numpy as np
@@ -20,8 +21,7 @@ def _lse(a: np.ndarray, axis: int) -> np.ndarray:
     per-call overhead dominates a T-step recursion."""
     m = np.max(a, axis=axis, keepdims=True)
     m = np.where(np.isfinite(m), m, 0.0)
-    return (m + np.log(np.sum(np.exp(a - m), axis=axis, keepdims=True))
-            ).squeeze(axis)
+    return (m + np.log(np.sum(np.exp(a - m), axis=axis, keepdims=True))).squeeze(axis)
 
 
 class SwitchingGLM:
@@ -51,7 +51,7 @@ class SwitchingGLM:
         self.ll_trace_: list[float] = []
         self.ll_: float = np.nan
         self.converged_: bool = False
-        self.W_animal: dict = {}      # animal -> [W_k]; empty = complete pooling
+        self.W_animal: dict = {}  # animal -> [W_k]; empty = complete pooling
         self.b_animal: dict = {}
 
     # ------------------------------------------------------------ batching --
@@ -64,8 +64,7 @@ class SwitchingGLM:
         than to the global maximum.
         """
         max_elems = cls.MAX_BATCH_ELEMS if max_elems is None else max_elems
-        seqs = sorted((idx for idx, _, _ in ss.sequences()),
-                      key=len, reverse=True)
+        seqs = sorted((idx for idx, _, _ in ss.sequences()), key=len, reverse=True)
         out, cur = [], []
         for idx in seqs:
             trial = cur + [idx]
@@ -83,16 +82,17 @@ class SwitchingGLM:
             S, Tm = len(group), int(lens.max())
             idxm = np.full((S, Tm), -1, int)
             for s, i in enumerate(group):
-                idxm[s, :len(i)] = i
-            packed.append(dict(idx=idxm, lens=lens, S=S, Tm=Tm,
-                               valid=np.arange(Tm)[None, :] < lens[:, None]))
+                idxm[s, : len(i)] = i
+            packed.append(
+                dict(idx=idxm, lens=lens, S=S, Tm=Tm, valid=np.arange(Tm)[None, :] < lens[:, None])
+            )
         return packed
 
     # ---------------------------------------------------------- emissions --
     def _state_mean(self, ss, k: int) -> np.ndarray:
         """(T, D) mean for state k, using per-animal weights where the animal
         was seen during fitting and the group weights otherwise."""
-        if not getattr(self, 'W_animal', None):
+        if not getattr(self, "W_animal", None):
             return ss.X @ self.W[k].T + self.b[k]
         out = ss.X @ self.W[k].T + self.b[k]
         for a, Ws in self.W_animal.items():
@@ -118,26 +118,25 @@ class SwitchingGLM:
                     L = np.linalg.cholesky(Sk)
                 except np.linalg.LinAlgError:
                     w, V = np.linalg.eigh(Sk)
-                    L = np.linalg.cholesky(
-                        V @ np.diag(np.maximum(w, self.cfg.var_floor)) @ V.T)
+                    L = np.linalg.cholesky(V @ np.diag(np.maximum(w, self.cfg.var_floor)) @ V.T)
                 sol = np.linalg.solve(L, R.T).T
-                out[:, k] = -0.5 * (D * np.log(2 * np.pi)
-                                    + 2.0 * np.log(np.diag(L)).sum()
-                                    + (sol ** 2).sum(1))
+                out[:, k] = -0.5 * (
+                    D * np.log(2 * np.pi) + 2.0 * np.log(np.diag(L)).sum() + (sol**2).sum(1)
+                )
         return out
 
     @staticmethod
     def _gather(flat: np.ndarray, bt: dict) -> np.ndarray:
         """Scatter flat per-frame values into this batch's padded layout."""
-        g = np.zeros((bt['S'], bt['Tm'], flat.shape[1]))
-        m = bt['valid']
-        g[m] = flat[bt['idx'][m]]
+        g = np.zeros((bt["S"], bt["Tm"], flat.shape[1]))
+        m = bt["valid"]
+        g[m] = flat[bt["idx"][m]]
         return g
 
     # ------------------------------------------ forward-backward (batched) --
     def _fb_batch(self, logB: np.ndarray, bt: dict):
-        S, Tm, K = bt['S'], bt['Tm'], self.K
-        lens, valid = bt['lens'], bt['valid']
+        S, Tm, K = bt["S"], bt["Tm"], self.K
+        lens, valid = bt["lens"], bt["valid"]
         logA = np.log(self.A + 1e-300)
 
         la = np.full((S, Tm, K), -np.inf)
@@ -146,16 +145,14 @@ class SwitchingGLM:
             m = lens > t
             if not m.any():
                 break
-            la[m, t, :] = _lse(la[m, t - 1, :][:, :, None] + logA[None], 1) \
-                + logB[m, t, :]
+            la[m, t, :] = _lse(la[m, t - 1, :][:, :, None] + logA[None], 1) + logB[m, t, :]
 
         lb = np.zeros((S, Tm, K))
         for t in range(Tm - 2, -1, -1):
             m = lens > t + 1
             if not m.any():
                 continue
-            lb[m, t, :] = _lse(
-                logA[None] + (logB[m, t + 1, :] + lb[m, t + 1, :])[:, None, :], 2)
+            lb[m, t, :] = _lse(logA[None] + (logB[m, t + 1, :] + lb[m, t + 1, :])[:, None, :], 2)
 
         ll_seq = _lse(la[np.arange(S), lens - 1, :], axis=1)
 
@@ -170,11 +167,13 @@ class SwitchingGLM:
             t1 = min(t0 + chunk, Tm - 1)
             if t1 <= t0:
                 break
-            e = np.exp(la[:, t0:t1, :, None] + logA[None, None]
-                       + (logB[:, t0 + 1:t1 + 1, :]
-                          + lb[:, t0 + 1:t1 + 1, :])[:, :, None, :]
-                       - ll_seq[:, None, None, None])
-            e[~valid[:, t0 + 1:t1 + 1]] = 0.0
+            e = np.exp(
+                la[:, t0:t1, :, None]
+                + logA[None, None]
+                + (logB[:, t0 + 1 : t1 + 1, :] + lb[:, t0 + 1 : t1 + 1, :])[:, :, None, :]
+                - ll_seq[:, None, None, None]
+            )
+            e[~valid[:, t0 + 1 : t1 + 1]] = 0.0
             xi += e.sum((0, 1))
         return g, xi, float(ll_seq.sum())
 
@@ -187,8 +186,8 @@ class SwitchingGLM:
         ll = 0.0
         for bt in batches:
             g, x, l = self._fb_batch(self._gather(logB_flat, bt), bt)
-            m = bt['valid']
-            gamma[bt['idx'][m]] = g[m]
+            m = bt["valid"]
+            gamma[bt["idx"][m]] = g[m]
             xi += x
             p0 += g[:, 0, :].sum(0)
             ll += l
@@ -196,8 +195,7 @@ class SwitchingGLM:
 
     # --------------------------------------------------------- M-step bits --
     @staticmethod
-    def _enet_coord_descent(G, c, g_diag, alpha1, alpha2, w0,
-                            max_iter=500, tol=1e-6):
+    def _enet_coord_descent(G, c, g_diag, alpha1, alpha2, w0, max_iter=500, tol=1e-6):
         """Elastic net by cyclic coordinate descent on the Gram matrix.
 
         Minimises 0.5*||y - Xb||^2_w + alpha1*||b||_1 + 0.5*alpha2*||b||^2
@@ -246,10 +244,10 @@ class SwitchingGLM:
         ym = (Y * w[:, None]).sum(0) / max(sw, 1e-12)
         Xc = X - xm
         G = (Xc * w[:, None]).T @ Xc
-        M = W @ G @ W.T                       # (D, D) fitted covariance
+        M = W @ G @ W.T  # (D, D) fitted covariance
         M = 0.5 * (M + M.T)
         vals, vecs = np.linalg.eigh(M)
-        U = vecs[:, np.argsort(-vals)[:r]]    # (D, r)
+        U = vecs[:, np.argsort(-vals)[:r]]  # (D, r)
         Wr = U @ (U.T @ W)
         return Wr, ym - Wr @ xm
 
@@ -274,13 +272,13 @@ class SwitchingGLM:
         W = np.zeros((D, X.shape[1]))
         for d in range(D):
             W[d] = self._enet_coord_descent(
-                G, C[:, d], gd, a1, a2, W[d],
-                max_iter=cfg.max_cd_iter, tol=cfg.cd_tol)
+                G, C[:, d], gd, a1, a2, W[d], max_iter=cfg.max_cd_iter, tol=cfg.cd_tol
+            )
         return W, ym - W @ xm
 
     def _ridge_solve(self, G, C, P, lam):
         Reg = lam * np.eye(P + 1)
-        Reg[-1, -1] = 0.0                        # bias unpenalized
+        Reg[-1, -1] = 0.0  # bias unpenalized
         return (lambda beta: (beta[:P].T, beta[P]))(np.linalg.solve(G + Reg, C))
 
     def _solve_weights_hier(self, ss, gamma, k, animals, idx_by_animal):
@@ -315,12 +313,12 @@ class SwitchingGLM:
         for a in range(A):
             Gsum += Gs[a]
             R[:Q] += Cs[a]
-            M[:Q, (a + 1) * Q:(a + 2) * Q] = Gs[a]
-            M[(a + 1) * Q:(a + 2) * Q, :Q] = Gs[a]
+            M[:Q, (a + 1) * Q : (a + 2) * Q] = Gs[a]
+            M[(a + 1) * Q : (a + 2) * Q, :Q] = Gs[a]
             blk = Gs[a] + tau * np.eye(Q)
-            blk[-1, -1] -= tau                        # intercepts unpenalised
-            M[(a + 1) * Q:(a + 2) * Q, (a + 1) * Q:(a + 2) * Q] = blk
-            R[(a + 1) * Q:(a + 2) * Q] = Cs[a]
+            blk[-1, -1] -= tau  # intercepts unpenalised
+            M[(a + 1) * Q : (a + 2) * Q, (a + 1) * Q : (a + 2) * Q] = blk
+            R[(a + 1) * Q : (a + 2) * Q] = Cs[a]
         Reg = lam * np.eye(Q)
         Reg[-1, -1] = 0.0
         M[:Q, :Q] = Gsum + Reg
@@ -329,7 +327,7 @@ class SwitchingGLM:
         Wg, bg = beta[:P].T, beta[P]
         per = {}
         for a_i, a in enumerate(animals):
-            d = beta[(a_i + 1) * Q:(a_i + 2) * Q]
+            d = beta[(a_i + 1) * Q : (a_i + 2) * Q]
             per[a] = (Wg + d[:P].T, bg + d[P])
         return Wg, bg, per
 
@@ -339,10 +337,10 @@ class SwitchingGLM:
         Xb = np.column_stack([X, np.ones(len(X))])
         W0, b0 = self._ridge_solve(Xb.T @ Xb, Xb.T @ Y, P, self.cfg.ridge)
         R = Y - (X @ W0.T + b0)
-        self.W = np.stack([W0 * (1.0 + 0.15 * rng.standard_normal(W0.shape))
-                           for _ in range(self.K)])
-        self.b = np.stack([b0 + 0.15 * rng.standard_normal(D) * R.std(0)
-                           for _ in range(self.K)])
+        self.W = np.stack(
+            [W0 * (1.0 + 0.15 * rng.standard_normal(W0.shape)) for _ in range(self.K)]
+        )
+        self.b = np.stack([b0 + 0.15 * rng.standard_normal(D) * R.std(0) for _ in range(self.K)])
         s = np.atleast_2d(np.cov(R.T)) if D > 1 else np.array([[R.var()]])
         self.S = np.stack([s * (0.5 + rng.random()) for _ in range(self.K)])
         A = np.full((self.K, self.K), 1.0 / max(self.K, 1))
@@ -351,19 +349,21 @@ class SwitchingGLM:
         self.pi = np.full(self.K, 1.0 / self.K)
 
     # ----------------------------------------------------------------- fit --
-    def fit(self, ss, verbose: bool | None = None) -> 'SwitchingGLM':
+    def fit(self, ss, verbose: bool | None = None) -> "SwitchingGLM":
         cfg = self.cfg
         verbose = cfg.verbose if verbose is None else verbose
         if cfg.observed_state:
-            if getattr(ss, 'state_obs', None) is None:
+            if getattr(ss, "state_obs", None) is None:
                 raise ValueError(
-                    'observed_state=True needs a SessionSet carrying '
-                    'state_obs; rebuild it with the current build_sessionset.')
+                    "observed_state=True needs a SessionSet carrying "
+                    "state_obs; rebuild it with the current build_sessionset."
+                )
             n_obs = int(np.asarray(ss.state_obs).max()) + 1
             if self.K != n_obs:
                 raise ValueError(
-                    f'observed_state has {n_obs} distinct states but '
-                    f'n_states={self.K}; set n_states={n_obs}.')
+                    f"observed_state has {n_obs} distinct states but "
+                    f"n_states={self.K}; set n_states={n_obs}."
+                )
         batches = self._batches(ss)
         P, D = ss.X.shape[1], ss.Y.shape[1]
         Xb = np.column_stack([ss.X, np.ones(len(ss.X))])
@@ -373,9 +373,8 @@ class SwitchingGLM:
         self.W_animal, self.b_animal = {}, {}
 
         self._alpha = cfg.ridge
-        if cfg.penalty == 'elasticnet':
-            self._alpha = self._select_alpha(ss, animals, idx_by_animal,
-                                             verbose)
+        if cfg.penalty == "elasticnet":
+            self._alpha = self._select_alpha(ss, animals, idx_by_animal, verbose)
 
         best_ll, best = -np.inf, None
         for r in range(cfg.n_restarts):
@@ -385,8 +384,7 @@ class SwitchingGLM:
             prev, trace, converged, it, ll = -np.inf, [], False, 0, -np.inf
 
             for it in range(cfg.max_iter):
-                gamma, xi, p0, ll = self._e_step(
-                    ss, batches, self._log_emission_flat(ss))
+                gamma, xi, p0, ll = self._e_step(ss, batches, self._log_emission_flat(ss))
 
                 if cfg.share_weights:
                     # One W pooled across states; bias stays state-specific.
@@ -408,7 +406,7 @@ class SwitchingGLM:
                     # unweighted normal equation; only the intercepts are
                     # responsibility-weighted.
                     Reg = cfg.ridge * np.eye(P + self.K)
-                    Reg[P:, P:] = 0.0                   # intercepts free
+                    Reg[P:, P:] = 0.0  # intercepts free
                     beta = np.linalg.solve(G + Reg, C)
                     Wshared = beta[:P].T
                     for k in range(self.K):
@@ -421,32 +419,33 @@ class SwitchingGLM:
                     # pooling does when filters are animal-specific.
                     for k in range(self.K):
                         Wg, bg, per = self._solve_weights_hier(
-                            ss, gamma, k, animals, idx_by_animal)
+                            ss, gamma, k, animals, idx_by_animal
+                        )
                         self.W[k], self.b[k] = Wg, bg
                         for a, (Wa, ba) in per.items():
                             self.W_animal.setdefault(a, [None] * self.K)
                             self.b_animal.setdefault(a, [None] * self.K)
                             self.W_animal[a][k] = Wa
                             self.b_animal[a][k] = ba
-                elif cfg.penalty == 'elasticnet':
+                elif cfg.penalty == "elasticnet":
                     for k in range(self.K):
                         self.W[k], self.b[k] = self._enet_solve(
-                            ss.X, Y, gamma[:, k], self._alpha, cfg)
+                            ss.X, Y, gamma[:, k], self._alpha, cfg
+                        )
                 else:
-                    for k in range(self.K):               # weights
+                    for k in range(self.K):  # weights
                         Xw = Xb * gamma[:, k][:, None]
-                        Wk, bk = self._ridge_solve(
-                            Xw.T @ Xb, Xw.T @ Y, P, cfg.ridge)
+                        Wk, bk = self._ridge_solve(Xw.T @ Xb, Xw.T @ Y, P, cfg.ridge)
                         if cfg.rank is not None:
-                            Wk, bk = self._rank_reduce(
-                                Wk, bk, ss.X, Y, gamma[:, k], cfg.rank)
+                            Wk, bk = self._rank_reduce(Wk, bk, ss.X, Y, gamma[:, k], cfg.rank)
                         self.W[k], self.b[k] = Wk, bk
 
-                for k in range(self.K):                   # covariances
+                for k in range(self.K):  # covariances
                     Rk = Y - self._state_mean(ss, k)
                     w = gamma[:, k]
-                    self.S[k] = ((Rk * w[:, None]).T @ Rk / max(w.sum(), 1.0)
-                                 + cfg.var_floor * np.eye(D))
+                    self.S[k] = (Rk * w[:, None]).T @ Rk / max(
+                        w.sum(), 1.0
+                    ) + cfg.var_floor * np.eye(D)
 
                 A = np.maximum(xi + cfg.sticky * np.eye(self.K), 1e-12)
                 self.A = A / A.sum(1, keepdims=True)
@@ -467,17 +466,35 @@ class SwitchingGLM:
                 prev = ll
 
             if verbose:
-                print(f'   restart {r}: ll={ll:.1f} '
-                      f'({it + 1} iters, converged={converged})', flush=True)
+                print(
+                    f"   restart {r}: ll={ll:.1f} ({it + 1} iters, converged={converged})",
+                    flush=True,
+                )
             if ll > best_ll:
                 best_ll = ll
-                best = (self.A.copy(), self.pi.copy(), self.W.copy(),
-                        self.b.copy(), self.S.copy(), list(trace), converged,
-                        {a: list(v) for a, v in self.W_animal.items()},
-                        {a: list(v) for a, v in self.b_animal.items()})
+                best = (
+                    self.A.copy(),
+                    self.pi.copy(),
+                    self.W.copy(),
+                    self.b.copy(),
+                    self.S.copy(),
+                    list(trace),
+                    converged,
+                    {a: list(v) for a, v in self.W_animal.items()},
+                    {a: list(v) for a, v in self.b_animal.items()},
+                )
 
-        (self.A, self.pi, self.W, self.b, self.S, self.ll_trace_,
-         self.converged_, self.W_animal, self.b_animal) = best
+        (
+            self.A,
+            self.pi,
+            self.W,
+            self.b,
+            self.S,
+            self.ll_trace_,
+            self.converged_,
+            self.W_animal,
+            self.b_animal,
+        ) = best
         self.ll_ = float(best_ll)
         if not cfg.observed_state:
             # Canonical ordering by occupancy resolves EM label switching.
@@ -497,7 +514,7 @@ class SwitchingGLM:
         cands = list(self.cfg.l1_alphas) or [self.cfg.ridge]
         if len(cands) == 1 or len(animals) < 3:
             return float(cands[0])
-        val = animals[len(animals) // 2]            # deterministic choice
+        val = animals[len(animals) // 2]  # deterministic choice
         tr = np.concatenate([idx_by_animal[a] for a in animals if a != val])
         te = idx_by_animal[val]
         Xtr, Ytr, Xte, Yte = ss.X[tr], ss.Y[tr], ss.X[te], ss.Y[te]
@@ -508,13 +525,11 @@ class SwitchingGLM:
             err = float(np.mean((Yte - (Xte @ W.T + b)) ** 2))
             nz = int((np.abs(W) > 0).sum())
             if verbose:
-                print(f'   alpha={a:.4g}: val MSE={err:.5f}, nonzero={nz}',
-                      flush=True)
+                print(f"   alpha={a:.4g}: val MSE={err:.5f}, nonzero={nz}", flush=True)
             if err < best_err:
                 best, best_err = a, err
         if verbose:
-            print(f'   selected alpha={best:.4g} (validation animal {val})',
-                  flush=True)
+            print(f"   selected alpha={best:.4g} (validation animal {val})", flush=True)
         return float(best)
 
     def rank_components(self, ss, state: int = 0):
@@ -533,24 +548,26 @@ class SwitchingGLM:
         the components carry no constraint and should not be interpreted.
         """
         import pandas as pd
+
         W = self.W[state]
         U, S, Vt = np.linalg.svd(W, full_matrices=False)
         r = int(self.cfg.rank or W.shape[0])
         r = min(r, len(S))
-        ve = (S ** 2 / max((S ** 2).sum(), 1e-12))[:r]
-        load = pd.DataFrame(U[:, :r] * S[:r], index=ss.regions,
-                            columns=[f'c{i}' for i in range(r)])
-        filt = pd.DataFrame(Vt[:r], index=[f'c{i}' for i in range(r)],
-                            columns=ss.feature_names)
+        ve = (S**2 / max((S**2).sum(), 1e-12))[:r]
+        load = pd.DataFrame(
+            U[:, :r] * S[:r], index=ss.regions, columns=[f"c{i}" for i in range(r)]
+        )
+        filt = pd.DataFrame(Vt[:r], index=[f"c{i}" for i in range(r)], columns=ss.feature_names)
         return load, filt, ve
 
-    def sparsity(self, ss) -> 'pd.DataFrame':
+    def sparsity(self, ss) -> "pd.DataFrame":
         """Nonzero weights per feature group per state.
 
         Only meaningful under penalty='elasticnet'; ridge never produces
         exact zeros, so every count would equal the group size.
         """
         import pandas as pd
+
         rows = []
         for k in range(self.K):
             for i, r in enumerate(ss.regions):
@@ -558,7 +575,7 @@ class SwitchingGLM:
                 for grp in np.unique(ss.feature_groups):
                     m = ss.feature_groups == grp
                     w = self.W[k, i, m]
-                    d[grp] = f'{int((np.abs(w) > 0).sum())}/{int(m.sum())}'
+                    d[grp] = f"{int((np.abs(w) > 0).sum())}/{int(m.sum())}"
                 rows.append(d)
         return pd.DataFrame(rows)
 
@@ -579,15 +596,13 @@ class SwitchingGLM:
 
         Uses future observations -- a fit statistic, not a prediction.
         """
-        return self._e_step(ss, self._batches(ss),
-                            self._log_emission_flat(ss))[0]
+        return self._e_step(ss, self._batches(ss), self._log_emission_flat(ss))[0]
 
     def posterior_occupancy(self, ss) -> np.ndarray:
         return self.posteriors(ss).mean(0)
 
     def log_likelihood(self, ss) -> float:
-        return self._e_step(ss, self._batches(ss),
-                            self._log_emission_flat(ss))[3]
+        return self._e_step(ss, self._batches(ss), self._log_emission_flat(ss))[3]
 
     def filtered_predict(self, ss) -> np.ndarray:
         """One-step-ahead prediction under FILTERED (causal) state beliefs.
@@ -598,24 +613,23 @@ class SwitchingGLM:
         logB_flat = self._log_emission_flat(ss)
         logA = np.log(self.A + 1e-300)
         D = ss.Y.shape[1]
-        mu_flat = np.stack([self._state_mean(ss, k)
-                            for k in range(self.K)], axis=1)   # (T, K, D)
+        mu_flat = np.stack([self._state_mean(ss, k) for k in range(self.K)], axis=1)  # (T, K, D)
         out = np.zeros_like(ss.Y)
         for bt in self._batches(ss):
             logB = self._gather(logB_flat, bt)
-            S, Tm = bt['S'], bt['Tm']
+            S, Tm = bt["S"], bt["Tm"]
             mu = np.zeros((S, Tm, self.K, D))
-            m = bt['valid']
-            mu[m] = mu_flat[bt['idx'][m]]
+            m = bt["valid"]
+            mu[m] = mu_flat[bt["idx"][m]]
             Yp = np.zeros((S, Tm, D))
             la = np.tile(np.log(self.pi + 1e-300), (S, 1))
             for t in range(Tm):
                 pred = la if t == 0 else _lse(la[:, :, None] + logA[None], 1)
                 p = np.exp(pred - _lse(pred, axis=1)[:, None])
-                Yp[:, t, :] = np.einsum('sk,skd->sd', p, mu[:, t])
+                Yp[:, t, :] = np.einsum("sk,skd->sd", p, mu[:, t])
                 la = pred + logB[:, t, :]
                 la = la - _lse(la, axis=1)[:, None]
-            out[bt['idx'][m]] = Yp[m]
+            out[bt["idx"][m]] = Yp[m]
         return out
 
     def stationary(self) -> np.ndarray:
@@ -650,7 +664,7 @@ class SwitchingGLM:
         evaluate.weight_sharing_test (held-out likelihood, unconstrained vs
         pooled W at matched K) and the per-state weight table.
         """
-        if self.cfg.observed_state and getattr(ss, 'state_obs', None) is not None:
+        if self.cfg.observed_state and getattr(ss, "state_obs", None) is not None:
             # The state is given, including on held-out data, so predict from
             # the state that actually obtained rather than averaging over
             # states. Averaging would wash out exactly the state-specific
@@ -675,7 +689,7 @@ class SwitchingGLM:
         out = np.zeros(len(ss.X), int)
         for bt in self._batches(ss):
             logB = self._gather(logB_flat, bt)
-            S, Tm, lens = bt['S'], bt['Tm'], bt['lens']
+            S, Tm, lens = bt["S"], bt["Tm"], bt["lens"]
             d = np.full((S, Tm, self.K), -np.inf)
             psi = np.zeros((S, Tm, self.K), int)
             d[:, 0, :] = np.log(self.pi + 1e-300) + logB[:, 0, :]
@@ -692,8 +706,8 @@ class SwitchingGLM:
                 path[s, n - 1] = int(d[s, n - 1].argmax())
                 for t in range(n - 2, -1, -1):
                     path[s, t] = psi[s, t + 1, path[s, t + 1]]
-            m = bt['valid']
-            out[bt['idx'][m]] = path[m]
+            m = bt["valid"]
+            out[bt["idx"][m]] = path[m]
         return out
 
     # ----------------------------------------------------------- properties
@@ -713,22 +727,29 @@ class SwitchingGLM:
 
     def to_dict(self) -> dict:
         """Serializable parameter bundle (no SessionSet reference)."""
-        return dict(K=self.K, A=self.A, pi=self.pi, W=self.W, b=self.b,
-                    S=self.S, ll=self.ll_, ll_trace=np.asarray(self.ll_trace_),
-                    converged=self.converged_,
-                    W_animal={a: np.stack(v) for a, v in self.W_animal.items()},
-                    b_animal={a: np.stack(v) for a, v in self.b_animal.items()},
-                    cfg=vars(self.cfg).copy()
-                    if hasattr(self.cfg, '__dict__') else dict())
+        return dict(
+            K=self.K,
+            A=self.A,
+            pi=self.pi,
+            W=self.W,
+            b=self.b,
+            S=self.S,
+            ll=self.ll_,
+            ll_trace=np.asarray(self.ll_trace_),
+            converged=self.converged_,
+            W_animal={a: np.stack(v) for a, v in self.W_animal.items()},
+            b_animal={a: np.stack(v) for a, v in self.b_animal.items()},
+            cfg=vars(self.cfg).copy() if hasattr(self.cfg, "__dict__") else dict(),
+        )
 
     @classmethod
-    def from_dict(cls, d: dict, cfg: FitConfig | None = None) -> 'SwitchingGLM':
-        m = cls(cfg or FitConfig(n_states=int(d['K'])))
-        m.K = int(d['K'])
-        m.A, m.pi, m.W, m.b, m.S = d['A'], d['pi'], d['W'], d['b'], d['S']
-        m.ll_ = float(d['ll'])
-        m.ll_trace_ = list(np.asarray(d['ll_trace']))
-        m.converged_ = bool(d['converged'])
-        m.W_animal = {a: list(v) for a, v in d.get('W_animal', {}).items()}
-        m.b_animal = {a: list(v) for a, v in d.get('b_animal', {}).items()}
+    def from_dict(cls, d: dict, cfg: FitConfig | None = None) -> "SwitchingGLM":
+        m = cls(cfg or FitConfig(n_states=int(d["K"])))
+        m.K = int(d["K"])
+        m.A, m.pi, m.W, m.b, m.S = d["A"], d["pi"], d["W"], d["b"], d["S"]
+        m.ll_ = float(d["ll"])
+        m.ll_trace_ = list(np.asarray(d["ll_trace"]))
+        m.converged_ = bool(d["converged"])
+        m.W_animal = {a: list(v) for a, v in d.get("W_animal", {}).items()}
+        m.b_animal = {a: list(v) for a, v in d.get("b_animal", {}).items()}
         return m

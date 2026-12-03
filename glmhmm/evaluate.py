@@ -1,5 +1,6 @@
 """Cross-validation, model selection, and the diagnostics that decide whether
 a fitted model is interpretable."""
+
 from __future__ import annotations
 
 from dataclasses import replace
@@ -13,8 +14,9 @@ from .data import SessionSet
 from .model import SwitchingGLM
 
 
-def scaling_stability(keys, full_data, regions, fs: float = 40.0,
-                      win_s: float = 30.0) -> pd.DataFrame:
+def scaling_stability(
+    keys, full_data, regions, fs: float = 40.0, win_s: float = 30.0
+) -> pd.DataFrame:
     """Within-session nonstationarity of center and scale, per region.
 
     Run this whenever dF/F was produced by subtractive baselining rather than
@@ -46,16 +48,21 @@ def scaling_stability(keys, full_data, regions, fs: float = 40.0,
             if len(rs) < 10:
                 continue
             t = np.arange(len(rm))
-            rows.append(dict(
-                session=k, region=r,
-                cv_of_sd=float(rs.std() / (rs.mean() + 1e-12)),
-                sd_ratio=float(rs.max() / (rs.min() + 1e-12)),
-                drift_r=abs(float(np.corrcoef(t, rm)[0, 1]))))
+            rows.append(
+                dict(
+                    session=k,
+                    region=r,
+                    cv_of_sd=float(rs.std() / (rs.mean() + 1e-12)),
+                    sd_ratio=float(rs.max() / (rs.min() + 1e-12)),
+                    drift_r=abs(float(np.corrcoef(t, rm)[0, 1])),
+                )
+            )
     return pd.DataFrame(rows)
 
 
-def states_are_variance_regimes(model, ss: SessionSet, fs: float = 40.0,
-                                win_s: float = 5.0) -> pd.DataFrame:
+def states_are_variance_regimes(
+    model, ss: SessionSet, fs: float = 40.0, win_s: float = 5.0
+) -> pd.DataFrame:
     """Do the states differ mainly in local signal variance?
 
     If so they are scaling artifacts, not encoding regimes. Read alongside
@@ -69,14 +76,13 @@ def states_are_variance_regimes(model, ss: SessionSet, fs: float = 40.0,
     w = int(win_s * fs)
     rows = []
     for i, r in enumerate(ss.regions):
-        loc = (pd.Series(ss.Y[:, i]).rolling(w, center=True).std()
-                 .bfill().ffill().to_numpy())
-        meds = np.array([np.median(loc[z == k]) if (z == k).any() else np.nan
-                         for k in range(model.K)])
-        d = dict(region=r,
-                 sd_separation=float(np.nanstd(meds) / (np.std(loc) + 1e-12)))
+        loc = pd.Series(ss.Y[:, i]).rolling(w, center=True).std().bfill().ffill().to_numpy()
+        meds = np.array(
+            [np.median(loc[z == k]) if (z == k).any() else np.nan for k in range(model.K)]
+        )
+        d = dict(region=r, sd_separation=float(np.nanstd(meds) / (np.std(loc) + 1e-12)))
         for k in range(model.K):
-            d[f'median_local_sd[state{k}]'] = float(meds[k])
+            d[f"median_local_sd[state{k}]"] = float(meds[k])
         rows.append(d)
     return pd.DataFrame(rows)
 
@@ -85,14 +91,18 @@ def _subset(ss: SessionSet, mask: np.ndarray) -> SessionSet:
     """Subset frames, remapping sequence ids so they stay contiguous."""
     seq = ss.seq_id[mask]
     uniq, remap = np.unique(seq, return_inverse=True)
-    return SessionSet(X=ss.X[mask], Y=ss.Y[mask], seq_id=remap,
-                      animal=ss.animal[mask],
-                      session_keys=[ss.session_keys[i] for i in uniq],
-                      feature_names=ss.feature_names,
-                      feature_groups=ss.feature_groups,
-                      regions=ss.regions, behavior=ss.behavior[mask],
-                      state_obs=(None if getattr(ss, 'state_obs', None) is None
-                                 else ss.state_obs[mask]))
+    return SessionSet(
+        X=ss.X[mask],
+        Y=ss.Y[mask],
+        seq_id=remap,
+        animal=ss.animal[mask],
+        session_keys=[ss.session_keys[i] for i in uniq],
+        feature_names=ss.feature_names,
+        feature_groups=ss.feature_groups,
+        regions=ss.regions,
+        behavior=ss.behavior[mask],
+        state_obs=(None if getattr(ss, "state_obs", None) is None else ss.state_obs[mask]),
+    )
 
 
 # ================================================================ CV / fit ==
@@ -115,19 +125,30 @@ def _standardize_on_train(tr: SessionSet, te: SessionSet):
     sd[~np.isfinite(sd) | (sd < 1e-9)] = 1.0
 
     def _rescale(ssx):
-        return SessionSet(X=(ssx.X - mu) / sd, Y=ssx.Y, seq_id=ssx.seq_id,
-                          animal=ssx.animal, session_keys=ssx.session_keys,
-                          feature_names=ssx.feature_names,
-                          feature_groups=ssx.feature_groups,
-                          regions=ssx.regions, behavior=ssx.behavior,
-                          state_obs=getattr(ssx, 'state_obs', None))
+        return SessionSet(
+            X=(ssx.X - mu) / sd,
+            Y=ssx.Y,
+            seq_id=ssx.seq_id,
+            animal=ssx.animal,
+            session_keys=ssx.session_keys,
+            feature_names=ssx.feature_names,
+            feature_groups=ssx.feature_groups,
+            regions=ssx.regions,
+            behavior=ssx.behavior,
+            state_obs=getattr(ssx, "state_obs", None),
+        )
+
     return _rescale(tr), _rescale(te)
 
 
-def fit_loao(ss: SessionSet, cfg: FitConfig | None = None,
-             verbose: bool = True, min_train: int | None = None,
-             min_test: int | None = None,
-             standardize_on_train: bool = False) -> pd.DataFrame:
+def fit_loao(
+    ss: SessionSet,
+    cfg: FitConfig | None = None,
+    verbose: bool = True,
+    min_train: int | None = None,
+    min_test: int | None = None,
+    standardize_on_train: bool = False,
+) -> pd.DataFrame:
     """Leave-one-animal-out cross-validation.
 
     The held-out unit is the ANIMAL. Leaving out sessions would let the model
@@ -190,8 +211,10 @@ def fit_loao(ss: SessionSet, cfg: FitConfig | None = None,
         if len(tr.X) < min_train or len(te.X) < min_test:
             skipped.append((a, len(tr.X), len(te.X)))
             if verbose:
-                print(f'  {a}: skipped (train={len(tr.X)} < {min_train} or '
-                      f'test={len(te.X)} < {min_test})')
+                print(
+                    f"  {a}: skipped (train={len(tr.X)} < {min_train} or "
+                    f"test={len(te.X)} < {min_test})"
+                )
             continue
         m = SwitchingGLM(cfg).fit(tr)
         ll = m.log_likelihood(te) / len(te.X)
@@ -199,33 +222,40 @@ def fit_loao(ss: SessionSet, cfg: FitConfig | None = None,
         den = np.where(ss_tot > 0, ss_tot, np.nan)
         r2p = 1.0 - ((te.Y - m.filtered_predict(te)) ** 2).sum(0) / den
         r2i = 1.0 - ((te.Y - m.input_predict(te)) ** 2).sum(0) / den
-        rows.append(dict(animal=a, K=cfg.n_states, n_test=len(te.X),
-                         n_train=len(tr.X), ll_per_frame=float(ll),
-                         converged=bool(m.converged_),
-                         share_weights=bool(cfg.share_weights),
-                         **{f'r2_input[{r}]': float(v)
-                            for r, v in zip(ss.regions, r2i)},
-                         **{f'r2_pred[{r}]': float(v)
-                            for r, v in zip(ss.regions, r2p)}))
+        rows.append(
+            dict(
+                animal=a,
+                K=cfg.n_states,
+                n_test=len(te.X),
+                n_train=len(tr.X),
+                ll_per_frame=float(ll),
+                converged=bool(m.converged_),
+                share_weights=bool(cfg.share_weights),
+                **{f"r2_input[{r}]": float(v) for r, v in zip(ss.regions, r2i)},
+                **{f"r2_pred[{r}]": float(v) for r, v in zip(ss.regions, r2p)},
+            )
+        )
         if verbose:
-            print(f'  held out {a}: ll/frame={ll:+.4f}  '
-                  f'r2_input={dict(zip(ss.regions, np.round(r2i, 4)))}  '
-                  f'r2_pred={dict(zip(ss.regions, np.round(r2p, 4)))}')
+            print(
+                f"  held out {a}: ll/frame={ll:+.4f}  "
+                f"r2_input={dict(zip(ss.regions, np.round(r2i, 4)))}  "
+                f"r2_pred={dict(zip(ss.regions, np.round(r2p, 4)))}"
+            )
 
     if not rows:
         raise ValueError(
-            f'fit_loao produced no folds: all {len(skipped)} animals failed '
-            f'the size guards (need train >= {min_train}, test >= {min_test} '
-            f'frames for P = {P} predictors).\n'
-            f'  per-animal (animal, n_train, n_test): {skipped}\n'
-            'Either supply more data per animal, shrink the design '
-            '(DesignConfig n_basis / drop_integrated_features), or pass '
-            'explicit min_train / min_test if you accept the consequences.')
+            f"fit_loao produced no folds: all {len(skipped)} animals failed "
+            f"the size guards (need train >= {min_train}, test >= {min_test} "
+            f"frames for P = {P} predictors).\n"
+            f"  per-animal (animal, n_train, n_test): {skipped}\n"
+            "Either supply more data per animal, shrink the design "
+            "(DesignConfig n_basis / drop_integrated_features), or pass "
+            "explicit min_train / min_test if you accept the consequences."
+        )
     return pd.DataFrame(rows)
 
 
-def select_K(ss: SessionSet, Ks=(1, 2, 3, 4), base: FitConfig | None = None,
-             verbose: bool = True):
+def select_K(ss: SessionSet, Ks=(1, 2, 3, 4), base: FitConfig | None = None, verbose: bool = True):
     """Held-out log-likelihood as a function of K. n = animals.
 
     Uses cross-validated LL rather than AIC/BIC: information criteria assume
@@ -247,28 +277,33 @@ def select_K(ss: SessionSet, Ks=(1, 2, 3, 4), base: FitConfig | None = None,
     out = []
     for K in Ks:
         if verbose:
-            print(f'K={K}')
+            print(f"K={K}")
         df = fit_loao(ss, replace(base, n_states=K), verbose=verbose)
         if len(df):
             out.append(df)
     if not out:
-        raise ValueError('select_K produced no folds for any K; see the '
-                         'fit_loao error above for the size guards.')
+        raise ValueError(
+            "select_K produced no folds for any K; see the "
+            "fit_loao error above for the size guards."
+        )
     allr = pd.concat(out, ignore_index=True)
 
-    summ = (allr.groupby('K')['ll_per_frame']
-                .agg(median='median', mean='mean', sd='std', n_animals='size'))
+    summ = allr.groupby("K")["ll_per_frame"].agg(
+        median="median", mean="mean", sd="std", n_animals="size"
+    )
     if 1 in summ.index:
         # Paired per-animal gain over K=1 is the quantity to report: animals
         # differ a lot in absolute LL, so the unpaired difference of medians
         # understates a consistent within-animal improvement.
-        base_ll = allr.query('K == 1').set_index('animal')['ll_per_frame']
+        base_ll = allr.query("K == 1").set_index("animal")["ll_per_frame"]
         gains = {}
         for K in summ.index:
-            g = (allr.query('K == @K').set_index('animal')['ll_per_frame']
-                 - base_ll).dropna()
-            gains[K] = dict(delta_median=float(np.median(g)) if len(g) else np.nan,
-                            n_improved=int((g > 0).sum()), n_paired=int(len(g)))
+            g = (allr.query("K == @K").set_index("animal")["ll_per_frame"] - base_ll).dropna()
+            gains[K] = dict(
+                delta_median=float(np.median(g)) if len(g) else np.nan,
+                n_improved=int((g > 0).sum()),
+                n_paired=int(len(g)),
+            )
         summ = summ.join(pd.DataFrame(gains).T)
     return allr, summ
 
@@ -288,17 +323,18 @@ def state_behavior_correspondence(model: SwitchingGLM, ss: SessionSet) -> dict:
     """
     g = model.posteriors(ss)
     z = g.argmax(1)
-    ct = pd.crosstab(pd.Series(z, name='state'),
-                     pd.Series(ss.behavior, name='behavior'),
-                     normalize='index')
-    return dict(crosstab=ct,
-                adjusted_rand=float(adjusted_rand_score(ss.behavior, z)),
-                max_conditional=float(ct.max(1).mean()),
-                state_occupancy=g.mean(0))
+    ct = pd.crosstab(
+        pd.Series(z, name="state"), pd.Series(ss.behavior, name="behavior"), normalize="index"
+    )
+    return dict(
+        crosstab=ct,
+        adjusted_rand=float(adjusted_rand_score(ss.behavior, z)),
+        max_conditional=float(ct.max(1).mean()),
+        state_occupancy=g.mean(0),
+    )
 
 
-def state_summary(model: SwitchingGLM, ss: SessionSet,
-                  fs: float = 40.0) -> pd.DataFrame:
+def state_summary(model: SwitchingGLM, ss: SessionSet, fs: float = 40.0) -> pd.DataFrame:
     """Occupancy, dwell times, posterior confidence, per-state noise sd.
 
     Compare expected_dwell_s (from A) against empirical_dwell_s (from the MAP
@@ -315,20 +351,22 @@ def state_summary(model: SwitchingGLM, ss: SessionSet,
         d = np.diff(np.concatenate([[0], m.astype(int), [0]]))
         starts, stops = np.flatnonzero(d == 1), np.flatnonzero(d == -1)
         runs = stops - starts
-        rows.append(dict(
-            state=k, occupancy=float(g[:, k].mean()),
-            self_transition=float(model.A[k, k]),
-            expected_dwell_s=float(exp_dwell[k]),
-            empirical_dwell_s=float(np.median(runs) / fs) if runs.size else np.nan,
-            n_bouts=int(runs.size),
-            posterior_confidence=float(g[m, k].mean()) if m.any() else np.nan,
-            **{f'sd[{r}]': float(np.sqrt(model.S[k][i, i]))
-               for i, r in enumerate(ss.regions)}))
+        rows.append(
+            dict(
+                state=k,
+                occupancy=float(g[:, k].mean()),
+                self_transition=float(model.A[k, k]),
+                expected_dwell_s=float(exp_dwell[k]),
+                empirical_dwell_s=float(np.median(runs) / fs) if runs.size else np.nan,
+                n_bouts=int(runs.size),
+                posterior_confidence=float(g[m, k].mean()) if m.any() else np.nan,
+                **{f"sd[{r}]": float(np.sqrt(model.S[k][i, i])) for i, r in enumerate(ss.regions)},
+            )
+        )
     return pd.DataFrame(rows)
 
 
-def weight_table(model: SwitchingGLM, ss: SessionSet,
-                 by_group: bool = True) -> pd.DataFrame:
+def weight_table(model: SwitchingGLM, ss: SessionSet, by_group: bool = True) -> pd.DataFrame:
     """Per-state weights.
 
     by_group=True gives the RMS weight within each feature group per state --
@@ -340,9 +378,13 @@ def weight_table(model: SwitchingGLM, ss: SessionSet,
     """
     if not by_group:
         return pd.DataFrame(
-            {f'state{k}|{r}': model.W[k, i]
-             for k in range(model.K) for i, r in enumerate(ss.regions)},
-            index=ss.feature_names)
+            {
+                f"state{k}|{r}": model.W[k, i]
+                for k in range(model.K)
+                for i, r in enumerate(ss.regions)
+            },
+            index=ss.feature_names,
+        )
     rows = []
     for k in range(model.K):
         for i, r in enumerate(ss.regions):
@@ -355,9 +397,9 @@ def weight_table(model: SwitchingGLM, ss: SessionSet,
 
 
 # =============================================================== controls ====
-def fit_loso_within_animal(ss: SessionSet, cfg: FitConfig | None = None,
-                           min_sessions: int = 3,
-                           verbose: bool = True) -> pd.DataFrame:
+def fit_loso_within_animal(
+    ss: SessionSet, cfg: FitConfig | None = None, min_sessions: int = 3, verbose: bool = True
+) -> pd.DataFrame:
     """Leave-one-session-out, fitting and testing WITHIN each animal.
 
     The diagnostic for whether complete pooling is the limiting factor. If
@@ -379,7 +421,7 @@ def fit_loso_within_animal(ss: SessionSet, cfg: FitConfig | None = None,
         sess = np.unique(ss.seq_id[am])
         if sess.size < min_sessions:
             if verbose:
-                print(f'  {a}: skipped ({sess.size} sessions)')
+                print(f"  {a}: skipped ({sess.size} sessions)")
             continue
         for s_out in sess:
             te_m = am & (ss.seq_id == s_out)
@@ -391,20 +433,23 @@ def fit_loso_within_animal(ss: SessionSet, cfg: FitConfig | None = None,
             ss_tot = ((te.Y - te.Y.mean(0)) ** 2).sum(0)
             den = np.where(ss_tot > 0, ss_tot, np.nan)
             r2i = 1.0 - ((te.Y - m.input_predict(te)) ** 2).sum(0) / den
-            rows.append(dict(animal=a, held_out_session=int(s_out),
-                             K=cfg.n_states, n_train=len(tr.X),
-                             n_test=len(te.X),
-                             ll_per_frame=float(m.log_likelihood(te) / len(te.X)),
-                             **{f'r2_input[{r}]': float(v)
-                                for r, v in zip(ss.regions, r2i)}))
+            rows.append(
+                dict(
+                    animal=a,
+                    held_out_session=int(s_out),
+                    K=cfg.n_states,
+                    n_train=len(tr.X),
+                    n_test=len(te.X),
+                    ll_per_frame=float(m.log_likelihood(te) / len(te.X)),
+                    **{f"r2_input[{r}]": float(v) for r, v in zip(ss.regions, r2i)},
+                )
+            )
             if verbose:
-                print(f'  {a} session {s_out}: '
-                      f'r2_input={dict(zip(ss.regions, np.round(r2i, 4)))}')
+                print(f"  {a} session {s_out}: r2_input={dict(zip(ss.regions, np.round(r2i, 4)))}")
     return pd.DataFrame(rows)
 
 
-def fit_per_animal(ss: SessionSet, cfg: FitConfig | None = None,
-                   verbose: bool = True) -> dict:
+def fit_per_animal(ss: SessionSet, cfg: FitConfig | None = None, verbose: bool = True) -> dict:
     """Fit one model per animal on all of that animal's data.
 
     In-sample by construction -- use fit_loso_within_animal for an honest
@@ -417,16 +462,17 @@ def fit_per_animal(ss: SessionSet, cfg: FitConfig | None = None,
         sub = _subset(ss, ss.animal == a)
         if len(sub.X) < max(10 * ss.X.shape[1], 500):
             if verbose:
-                print(f'  {a}: skipped ({len(sub.X)} frames)')
+                print(f"  {a}: skipped ({len(sub.X)} frames)")
             continue
         out[a] = SwitchingGLM(cfg).fit(sub)
         if verbose:
-            print(f'  {a}: fitted on {len(sub.X)} frames', flush=True)
+            print(f"  {a}: fitted on {len(sub.X)} frames", flush=True)
     return out
 
 
-def animal_weight_similarity(models: dict, ss: SessionSet, state: int = 0,
-                             by_group: bool = True) -> pd.DataFrame:
+def animal_weight_similarity(
+    models: dict, ss: SessionSet, state: int = 0, by_group: bool = True
+) -> pd.DataFrame:
     """Pairwise correlation of per-animal weight vectors.
 
     Tests the assumption behind pooling directly. Pooling fits one W across
@@ -444,11 +490,10 @@ def animal_weight_similarity(models: dict, ss: SessionSet, state: int = 0,
     """
     animals = sorted(models)
     rows = []
-    groups = (list(np.unique(ss.feature_groups)) if by_group else ['all'])
+    groups = list(np.unique(ss.feature_groups)) if by_group else ["all"]
     for i, r in enumerate(ss.regions):
         for grp in groups:
-            m = (np.ones(len(ss.feature_groups), bool) if grp == 'all'
-                 else ss.feature_groups == grp)
+            m = np.ones(len(ss.feature_groups), bool) if grp == "all" else ss.feature_groups == grp
             if m.sum() < 3:
                 continue
             vals = []
@@ -459,16 +504,23 @@ def animal_weight_similarity(models: dict, ss: SessionSet, state: int = 0,
                     if wa.std() > 0 and wb.std() > 0:
                         vals.append(float(np.corrcoef(wa, wb)[0, 1]))
             if vals:
-                rows.append(dict(region=r, group=grp, n_features=int(m.sum()),
-                                 n_pairs=len(vals),
-                                 median_r=float(np.median(vals)),
-                                 q25=float(np.percentile(vals, 25)),
-                                 q75=float(np.percentile(vals, 75))))
+                rows.append(
+                    dict(
+                        region=r,
+                        group=grp,
+                        n_features=int(m.sum()),
+                        n_pairs=len(vals),
+                        median_r=float(np.median(vals)),
+                        q25=float(np.percentile(vals, 25)),
+                        q75=float(np.percentile(vals, 75)),
+                    )
+                )
     return pd.DataFrame(rows)
 
 
-def pooling_comparison(ss: SessionSet, cfg: FitConfig | None = None,
-                       verbose: bool = True) -> pd.DataFrame:
+def pooling_comparison(
+    ss: SessionSet, cfg: FitConfig | None = None, verbose: bool = True
+) -> pd.DataFrame:
     """Pooled vs within-animal prediction, on matched held-out data.
 
     Both rows are honest out-of-sample estimates:
@@ -486,21 +538,26 @@ def pooling_comparison(ss: SessionSet, cfg: FitConfig | None = None,
     cfg = FitConfig() if cfg is None else cfg
     pooled = fit_loao(ss, cfg, verbose=verbose)
     within = fit_loso_within_animal(ss, cfg, verbose=verbose)
-    r2c = [c for c in pooled.columns if c.startswith('r2_input[')]
+    r2c = [c for c in pooled.columns if c.startswith("r2_input[")]
     rows = []
-    for name, df in (('pooled_loao', pooled), ('within_animal_loso', within)):
+    for name, df in (("pooled_loao", pooled), ("within_animal_loso", within)):
         if not len(df):
             continue
-        per_animal = df.groupby('animal')[r2c + ['ll_per_frame']].mean()
-        rows.append(dict(model=name, n_animals=len(per_animal),
-                         ll_per_frame=float(per_animal.ll_per_frame.median()),
-                         **{c: float(per_animal[c].median()) for c in r2c}))
+        per_animal = df.groupby("animal")[r2c + ["ll_per_frame"]].mean()
+        rows.append(
+            dict(
+                model=name,
+                n_animals=len(per_animal),
+                ll_per_frame=float(per_animal.ll_per_frame.median()),
+                **{c: float(per_animal[c].median()) for c in r2c},
+            )
+        )
     return pd.DataFrame(rows)
 
 
-def weight_sharing_test(ss: SessionSet, Ks=(1, 2, 3), 
-                        base: FitConfig | None = None,
-                        verbose: bool = True) -> pd.DataFrame:
+def weight_sharing_test(
+    ss: SessionSet, Ks=(1, 2, 3), base: FitConfig | None = None, verbose: bool = True
+) -> pd.DataFrame:
     """The decisive nested comparison for "do states carry a behavioural code".
 
     Fits each K twice: unconstrained, and with W pooled across states so only
@@ -518,13 +575,12 @@ def weight_sharing_test(ss: SessionSet, Ks=(1, 2, 3),
     for K in Ks:
         for sw in (False, True):
             if K == 1 and sw:
-                continue                 # identical at K=1
+                continue  # identical at K=1
             if verbose:
-                print(f'K={K} share_weights={sw}')
-            df = fit_loao(ss, replace(base, n_states=K, share_weights=sw),
-                          verbose=False)
+                print(f"K={K} share_weights={sw}")
+            df = fit_loao(ss, replace(base, n_states=K, share_weights=sw), verbose=False)
             if len(df):
-                df['K'], df['share_weights'] = K, sw
+                df["K"], df["share_weights"] = K, sw
                 rows.append(df)
     if not rows:
         return pd.DataFrame()
@@ -532,25 +588,32 @@ def weight_sharing_test(ss: SessionSet, Ks=(1, 2, 3),
 
     out = []
     for K in sorted(allr.K.unique()):
-        g = allr.query('K == @K')
-        free = g.query('~share_weights').set_index('animal')['ll_per_frame']
-        shar = g.query('share_weights').set_index('animal')['ll_per_frame']
+        g = allr.query("K == @K")
+        free = g.query("~share_weights").set_index("animal")["ll_per_frame"]
+        shar = g.query("share_weights").set_index("animal")["ll_per_frame"]
         d = (free - shar).dropna() if len(shar) else pd.Series(dtype=float)
-        row = dict(K=int(K), ll_free=float(free.median()),
-                   ll_shared=float(shar.median()) if len(shar) else np.nan,
-                   delta_ll_free_minus_shared=float(np.median(d)) if len(d) else np.nan,
-                   n_animals=int(len(free)))
-        for c in [c for c in g.columns if c.startswith('r2_input[')]:
-            row[f'free_{c}'] = g.query('~share_weights')[c].median()
+        row = dict(
+            K=int(K),
+            ll_free=float(free.median()),
+            ll_shared=float(shar.median()) if len(shar) else np.nan,
+            delta_ll_free_minus_shared=float(np.median(d)) if len(d) else np.nan,
+            n_animals=int(len(free)),
+        )
+        for c in [c for c in g.columns if c.startswith("r2_input[")]:
+            row[f"free_{c}"] = g.query("~share_weights")[c].median()
             if len(shar):
-                row[f'shared_{c}'] = g.query('share_weights')[c].median()
+                row[f"shared_{c}"] = g.query("share_weights")[c].median()
         out.append(row)
     return pd.DataFrame(out)
 
 
-def shuffle_control(ss: SessionSet, cfg: FitConfig | None = None,
-                    n_shuffle: int = 5, seed: int = 20261104,
-                    verbose: bool = False) -> pd.DataFrame:
+def shuffle_control(
+    ss: SessionSet,
+    cfg: FitConfig | None = None,
+    n_shuffle: int = 5,
+    seed: int = 20261104,
+    verbose: bool = False,
+) -> pd.DataFrame:
     """Circularly shift Y within each session, refit, recompute held-out LL.
 
     The shift preserves each signal's autocorrelation and marginal
@@ -568,24 +631,45 @@ def shuffle_control(ss: SessionSet, cfg: FitConfig | None = None,
             n = idx.size
             sh = int(rng.integers(max(n // 10, 1), max(n - n // 10, 2)))
             Y[idx] = np.roll(Y[idx], sh, axis=0)
-        ss_s = SessionSet(ss.X, Y, ss.seq_id, ss.animal, ss.session_keys,
-                          ss.feature_names, ss.feature_groups, ss.regions,
-                          ss.behavior)
+        ss_s = SessionSet(
+            ss.X,
+            Y,
+            ss.seq_id,
+            ss.animal,
+            ss.session_keys,
+            ss.feature_names,
+            ss.feature_groups,
+            ss.regions,
+            ss.behavior,
+        )
         for K in sorted({1, cfg.n_states}):
             c = replace(cfg, n_states=K, n_restarts=max(cfg.n_restarts // 2, 2))
             df = fit_loao(ss_s, c, verbose=verbose)
             if len(df):
-                out.append(dict(shuffle=s, K=K,
-                                ll_per_frame=float(df.ll_per_frame.median())))
+                out.append(dict(shuffle=s, K=K, ll_per_frame=float(df.ll_per_frame.median())))
     return pd.DataFrame(out)
 
 
-def variance_partition(ss: SessionSet, cfg: FitConfig | None = None,
-                       groups=('event', 'resident', 'intruder', 'dyadic',
-                               'observer', 'sham', 'gated', 'session',
-                               'behavior', 'behavior_onset', 'flicker',
-                               'drift', 'autoregressive'),
-                       verbose: bool = False) -> pd.DataFrame:
+def variance_partition(
+    ss: SessionSet,
+    cfg: FitConfig | None = None,
+    groups=(
+        "event",
+        "resident",
+        "intruder",
+        "dyadic",
+        "observer",
+        "sham",
+        "gated",
+        "session",
+        "behavior",
+        "behavior_onset",
+        "flicker",
+        "drift",
+        "autoregressive",
+    ),
+    verbose: bool = False,
+) -> pd.DataFrame:
     """Unique variance per feature group: drop in LOAO R^2 when knocked out.
 
     Nested-model partitioning, same logic as the banded-ridge analysis in the
@@ -606,10 +690,9 @@ def variance_partition(ss: SessionSet, cfg: FitConfig | None = None,
         return pd.DataFrame()
     # Input-only R^2: partitioning the forecast metric would attribute
     # level-tracking to whichever feature group happened to be removed.
-    r2cols = [c for c in full.columns if c.startswith('r2_input[')]
+    r2cols = [c for c in full.columns if c.startswith("r2_input[")]
     base = full[r2cols].median()
-    rows = [dict(model='full', dropped='-', ll=full.ll_per_frame.median(),
-                 **base.to_dict())]
+    rows = [dict(model="full", dropped="-", ll=full.ll_per_frame.median(), **base.to_dict())]
     # An entry may be a tuple of group names, which knocks all of them out
     # together. Needed because a single-group knockout measures only UNIQUE
     # variance, and two regressors that co-occur by construction -- the
@@ -624,26 +707,33 @@ def variance_partition(ss: SessionSet, cfg: FitConfig | None = None,
         if isinstance(grp, (tuple, list, set)):
             names = sorted(grp)
             keep = ~np.isin(fg, names)
-            label = '+'.join(names)
+            label = "+".join(names)
         else:
             keep = fg != grp
             label = grp
         if keep.all():
             continue
-        sub = SessionSet(ss.X[:, keep], ss.Y, ss.seq_id, ss.animal,
-                         ss.session_keys,
-                         [n for n, k in zip(ss.feature_names, keep) if k],
-                         fg[keep], ss.regions, ss.behavior)
+        sub = SessionSet(
+            ss.X[:, keep],
+            ss.Y,
+            ss.seq_id,
+            ss.animal,
+            ss.session_keys,
+            [n for n, k in zip(ss.feature_names, keep) if k],
+            fg[keep],
+            ss.regions,
+            ss.behavior,
+        )
         d = fit_loao(sub, cfg, verbose=verbose)
         if not len(d):
             continue
         med = d[r2cols].median()
-        rows.append(dict(model=f'drop_{label}', dropped=label,
-                         ll=d.ll_per_frame.median(), **med.to_dict()))
+        rows.append(
+            dict(model=f"drop_{label}", dropped=label, ll=d.ll_per_frame.median(), **med.to_dict())
+        )
     out = pd.DataFrame(rows)
     for c in r2cols:
-        out[f'unique_{c}'] = np.where(out.model == 'full', np.nan,
-                                      base[c] - out[c])
+        out[f"unique_{c}"] = np.where(out.model == "full", np.nan, base[c] - out[c])
     return out
 
 
@@ -668,28 +758,34 @@ def commonality(part: pd.DataFrame, a: str, b: str) -> pd.DataFrame:
     A negative `shared` is suppression: one regressor improves the fit of
     the other. It is not a bug, and it is not evidence for a conjunction.
     """
-    idx = part.set_index('dropped')
-    key_ab = '+'.join(sorted((a, b)))
+    idx = part.set_index("dropped")
+    key_ab = "+".join(sorted((a, b)))
     for k in (a, b, key_ab):
         if k not in idx.index:
             raise KeyError(
-                f'partition table has no drop_{k} row; pass '
+                f"partition table has no drop_{k} row; pass "
                 f"groups=(..., '{a}', '{b}', ('{a}', '{b}')) to "
-                'variance_partition')
-    full = idx.loc['-']
-    r2cols = [c for c in part.columns if c.startswith('r2_input[')]
+                "variance_partition"
+            )
+    full = idx.loc["-"]
+    r2cols = [c for c in part.columns if c.startswith("r2_input[")]
     rows = []
     for c in r2cols:
-        region = c[len('r2_input['):-1]
+        region = c[len("r2_input[") : -1]
         ua = float(full[c] - idx.loc[a, c])
         ub = float(full[c] - idx.loc[b, c])
         joint = float(full[c] - idx.loc[key_ab, c])
-        rows.append(dict(region=region, full=float(full[c]),
-                         unique_a=ua, unique_b=ub, joint=joint,
-                         shared=joint - ua - ub,
-                         frac_shared=(joint - ua - ub) / joint
-                         if abs(joint) > 1e-12 else np.nan))
+        rows.append(
+            dict(
+                region=region,
+                full=float(full[c]),
+                unique_a=ua,
+                unique_b=ub,
+                joint=joint,
+                shared=joint - ua - ub,
+                frac_shared=(joint - ua - ub) / joint if abs(joint) > 1e-12 else np.nan,
+            )
+        )
     out = pd.DataFrame(rows)
-    out.attrs['a'], out.attrs['b'] = a, b
-    return out.rename(columns={'unique_a': f'unique_{a}',
-                               'unique_b': f'unique_{b}'})
+    out.attrs["a"], out.attrs["b"] = a, b
+    return out.rename(columns={"unique_a": f"unique_{a}", "unique_b": f"unique_{b}"})
