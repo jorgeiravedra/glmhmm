@@ -122,7 +122,10 @@ class SwitchingGLM:
         out = np.empty((len(ss.X), self.K))
         for k in range(self.K):
             R = Y - self._state_mean(ss, k)
-            Sk = self.S[k] + self.cfg.var_floor * np.eye(D)
+            # S already carries var_floor (added once, in _init and the
+            # M-step), so the reported S is the covariance scored here. The
+            # guards below only matter for an S loaded from elsewhere.
+            Sk = self.S[k]
             if D == 1:
                 v = max(float(Sk[0, 0]), self.cfg.var_floor)
                 out[:, k] = -0.5 * (np.log(2 * np.pi * v) + R[:, 0] ** 2 / v)
@@ -358,7 +361,8 @@ class SwitchingGLM:
         )
         self.b = np.stack([b0 + 0.15 * rng.standard_normal(D) * R.std(0) for _ in range(self.K)])
         s = np.atleast_2d(np.cov(R.T)) if D > 1 else np.array([[R.var()]])
-        self.S = np.stack([s * (0.5 + rng.random()) for _ in range(self.K)])
+        floor = self.cfg.var_floor * np.eye(D)
+        self.S = np.stack([s * (0.5 + rng.random()) + floor for _ in range(self.K)])
         A = np.full((self.K, self.K), 1.0 / max(self.K, 1))
         np.fill_diagonal(A, 0.9)
         self.A = A / A.sum(1, keepdims=True)

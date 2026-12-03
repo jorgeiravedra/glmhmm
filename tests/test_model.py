@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from sklearn.linear_model import Ridge
 
-from glmhmm import FitConfig, SwitchingGLM
+from glmhmm import FitConfig, SwitchingGLM, build_sessionset
 
 K1 = FitConfig(n_states=1, ridge=5.0, n_restarts=1, max_iter=50)
 K2 = FitConfig(n_states=2, ridge=5.0, n_restarts=2, max_iter=60)
@@ -49,23 +49,32 @@ def _gaussian_ll(R: np.ndarray, S: np.ndarray) -> float:
     return float(-0.5 * (quad + logdet + R.shape[1] * np.log(2 * np.pi)).sum())
 
 
-def test_k1_log_likelihood_is_gaussian_ll_of_ridge_residuals(m1, small_ss):
-    # Pins CURRENT behaviour: _log_emission_flat adds var_floor on top of a
-    # stored S that already includes it, so the effective covariance is
-    # S + var_floor * I. See the xfail below.
-    R = small_ss.Y - (small_ss.X @ m1.W[0].T + m1.b[0])
-    S_eff = m1.S[0] + K1.var_floor * np.eye(R.shape[1])
-    np.testing.assert_allclose(m1.log_likelihood(small_ss), _gaussian_ll(R, S_eff), rtol=1e-10)
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="var_floor applied twice: M-step stores S + floor, emission adds floor "
-    "again (model.py _log_emission_flat). Reported 2026-12-03, not yet decided.",
-)
-def test_stored_covariance_is_the_one_the_likelihood_uses(m1, small_ss):
+def test_k1_log_likelihood_uses_the_stored_covariance(m1, small_ss):
+    # The reported S (residual covariance + var_floor once) is exactly the
+    # covariance in the likelihood. Before 2026-12-03 the emission added
+    # var_floor a second time.
     R = small_ss.Y - (small_ss.X @ m1.W[0].T + m1.b[0])
     np.testing.assert_allclose(m1.log_likelihood(small_ss), _gaussian_ll(R, m1.S[0]), rtol=1e-10)
+
+
+def test_multivariate_log_likelihood_uses_the_stored_covariance(small_synth, design):
+    # D > 1 takes the Cholesky branch of the emission; check it separately.
+    fd, fe, lab, goa, _ = small_synth
+    ss = build_sessionset(
+        sorted(fd), fd, fe, lab, ["VMH (E)", "NAc (DA)"], design, goa, verbose=False
+    )
+    m = SwitchingGLM(K1).fit(ss)
+    R = ss.Y - (ss.X @ m.W[0].T + m.b[0])
+    want_S = R.T @ R / len(R) + K1.var_floor * np.eye(2)
+    np.testing.assert_allclose(m.S[0], want_S, rtol=1e-8)
+    np.testing.assert_allclose(m.log_likelihood(ss), _gaussian_ll(R, m.S[0]), rtol=1e-10)
+
+
+def test_initial_covariance_includes_the_floor(small_ss):
+    # The first E-step runs on the initial S, so the floor must be there too.
+    m = SwitchingGLM(replace(K2, var_floor=10.0))
+    m._init(small_ss, np.random.default_rng(0))
+    assert (m.S[:, 0, 0] > 10.0).all()
 
 
 def test_share_weights_is_identical_at_k1(m1, small_ss):
