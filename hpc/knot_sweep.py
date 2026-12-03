@@ -257,6 +257,10 @@ def main() -> int:  # noqa: C901
         print(summ.round(4).to_string(index=False))
         if missing:
             print("\nmissing:", missing)
+        from glmhmm import ledger
+
+        led = ledger.rebuild(root)
+        print(f"ledger: {len(led)} rows -> results/ledger.csv")
         print(
             "\nRead n_ramp against r2_median. Tighter knots that lower the "
             "ramp count\nAND hold R^2 are capturing bout-scale structure. "
@@ -284,14 +288,43 @@ def main() -> int:  # noqa: C901
         print(f"{name} exists; skipping")
         return 0
 
+    from glmhmm import ledger
+
     print(f"task {tid}: {name}", flush=True)
-    t0 = time.time()
-    rec = run_task(t, cfg, root)
-    rec["wall_s"] = time.time() - t0
-    tmp = out.with_suffix(".pkl.tmp")
-    with open(tmp, "wb") as f:
-        pickle.dump(rec, f, protocol=5)
-    tmp.replace(out)
+    # Builds its own SessionSet from the raw data, so the raw files are the
+    # inputs and the design is part of the config hash.
+    raw = [root / cfg["data"][k] for k in ("full_data", "features", "labels")]
+    with ledger.Run(
+        root,
+        "knot_sweep",
+        params=dict(name=name, task_id=tid, **t),
+        config=dict(
+            task=t,
+            design=cfg["variants"][t["variant"]],
+            regions=cfg["regions"],
+            session_filter=cfg["session_filter"],
+            animals=cfg["animals"],
+            fit={k: cfg["fit"][k] for k in ("ridge", "n_restarts", "max_iter", "seed")},
+        ),
+        seed=cfg["fit"]["seed"],
+        data=raw,
+        output=out,
+        experiment=cfg.get("experiment"),
+    ) as run:
+        t0 = time.time()
+        rec = run_task(t, cfg, root)
+        rec["run_id"] = run.run_id
+        rec["wall_s"] = time.time() - t0
+        if "error" in rec:
+            run.status, run.note = "skipped", rec["error"]
+        else:
+            run.metrics.update(
+                {k: rec[k] for k in ("r2_median", "ll_per_frame", "n_ramp", "event_ramp")}
+            )
+        tmp = out.with_suffix(".pkl.tmp")
+        with open(tmp, "wb") as f:
+            pickle.dump(rec, f, protocol=5)
+        tmp.replace(out)
     if "error" not in rec:
         print(
             f"  P={rec['n_predictors']}  R2={rec['r2_median']:+.4f}  "
