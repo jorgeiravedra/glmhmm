@@ -23,7 +23,9 @@ Typical use
 
 K=1 reduces exactly to ridge regression and is the mandatory baseline.
 
-env: postdoc-env (Windows). numpy, scipy, pandas, scikit-learn, matplotlib.
+env: conda env `glmhmm` (environment.yml; Della). numpy, scipy, pandas,
+scikit-learn, matplotlib. Not pip-installed: put the project root on
+sys.path / PYTHONPATH.
 """
 from .config import (DesignConfig, FitConfig, BEHAVIOR_GROUPS, OTHER_GROUP,
                      BEHAVIOR_REFERENCE, OKABE_ITO, set_nature_rc)

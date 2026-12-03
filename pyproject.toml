@@ -1,9 +1,13 @@
-# Tool configuration only. Merge into an existing pyproject.toml if one exists.
+# Tool configuration only. The package is not pip-installed (no [project]
+# table on purpose): Slurm sets PYTHONPATH to the project root.
+#
+# Layout: glmhmm/ = model package (library rules), hpc/ = entry points and
+# Slurm drivers (scripts: print allowed, docstrings optional).
 
 [tool.ruff]
 line-length = 99
-target-version = "py311"   # set to the Python version in postdoc-env
-extend-exclude = ["data", "results", "figures", "*.ipynb"]
+target-version = "py311"   # python=3.11 in environment.yml
+extend-exclude = ["data", "work", "results", "archive", "logs", "*.ipynb"]
 
 [tool.ruff.lint]
 select = [
@@ -18,7 +22,7 @@ select = [
   "PTH",           # pathlib over os.path
   "T20",           # no print in library code
   "RUF",
-  "D",             # docstrings (numpy convention; relaxed outside core below)
+  "D",             # docstrings (numpy convention; relaxed outside glmhmm/)
 ]
 ignore = [
   "N803", "N806",  # allow X, W, K, T as math-style variable names
@@ -32,20 +36,19 @@ convention = "numpy"
 max-complexity = 12
 
 [tool.ruff.lint.per-file-ignores]
+"hpc/**" = ["D", "T20"]
 "tests/**" = ["D", "T20"]
-"experiments/**" = ["D", "T20"]
 "benchmarks/**" = ["D", "T20"]
-".claude/**" = ["D", "T20"]
 
 [tool.mypy]
-files = ["src/core"]
+files = ["glmhmm"]
 python_version = "3.11"
 disallow_untyped_defs = true
 warn_unused_ignores = true
 plugins = ["numpy.typing.mypy_plugin"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests"]   # does not exist yet
 addopts = "-q --strict-markers"
 markers = [
   "slow: model-recovery tests at realistic scale (deselect with -m 'not slow')",

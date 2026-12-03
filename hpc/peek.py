@@ -3,9 +3,10 @@
 Works on a partially-complete array: every finished fit is a self-contained
 pickle, so the LOAO and K-selection tables can be built from whatever exists.
 
-    import sys; sys.path.insert(0, r'S:\\jmig\\glmhmm')
+    ROOT = '/scratch/gpfs/AFALKNER/jmig/glmhmm'   # or the local mount
+    import sys; sys.path.insert(0, ROOT)
     from hpc.peek import Peek
-    P = Peek(r'S:\\jmig\\glmhmm')
+    P = Peek(ROOT)
 
     P.progress()          # how much of the array is done
     P.alignment()         # the gate everything depends on

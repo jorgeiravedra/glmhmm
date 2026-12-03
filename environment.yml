@@ -8,5 +8,10 @@ dependencies:
   - pandas>=1.5
   - scikit-learn>=1.2
   - matplotlib>=3.6
+  - threadpoolctl>=3.1   # cap BLAS threads in parallel workers
+  # dev tooling: lint/format (also the Claude edit hook), tests, types
+  - ruff>=0.17
+  - pytest>=9.0
+  - mypy>=2.0
   - ipykernel
   - jupyterlab
