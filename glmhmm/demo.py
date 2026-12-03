@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 
 from .config import DesignConfig, FitConfig
-from .data import audit_effective_n, build_sessionset
+from .data import _edge_mask, audit_effective_n, build_sessionset, raised_cosine_basis
 from .evaluate import (
     select_K,
     shuffle_control,
@@ -326,12 +326,17 @@ def run(
     if best_K > 1:
         say("\n   recovery of planted state path (synthetic only):")
         z_hat = m.viterbi(ss)
+        # build_sessionset drops the lag-window edges at both ends, so the
+        # kept frames are truth[kept], not truth[:n] (which is shifted by
+        # lag_max_s and understated recovery).
+        _, lags = raised_cosine_basis(dcfg)
+        kept = np.flatnonzero(_edge_mask(T, lags))
         acc = []
         for si, k in enumerate(ss.session_keys):
-            idx = np.flatnonzero(ss.seq_id == si)
-            n = min(idx.size, truth[k].size)
-            zt = truth[k][:n]
-            zh = z_hat[idx][:n]
+            zh = z_hat[ss.seq_id == si]
+            if zh.size != kept.size:
+                raise RuntimeError("session masking is not the plain lag window")
+            zt = truth[k][kept]
             a = max((zh == zt).mean(), (zh != zt).mean())  # label switching
             acc.append(a)
         say(f"   median agreement with ground truth = {np.median(acc):.3f} (chance 0.5)")
