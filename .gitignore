@@ -3,6 +3,8 @@ data/
 results/
 figures/
 logs/
+archive/
+work/
 *.parquet
 *.npy
 *.npz
