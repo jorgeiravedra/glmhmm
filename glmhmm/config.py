@@ -441,6 +441,39 @@ class FitConfig:
         inside one animal.
     seed
         Restart seeding. Fixed by default for reproducibility.
+    covariance
+        'full' (default): one D x D noise covariance per state. 'diag': one
+        variance per state and output. 'diag' also allows absent outputs:
+        NaN entries of Y are treated as missing. They are marginalised out
+        of the emission likelihood, and each output's weights and variance
+        are estimated from the frames where it is present. With 'full', NaN
+        in Y is an error.
+    condition_transitions
+        Separate initial distribution and transition matrix per condition
+        (``SessionSet.condition``, constant within a sequence), with the
+        states and their emissions shared. Lets occupancy differ between
+        conditions (e.g. pre vs post surgery). ``A`` and ``pi`` then hold the
+        pooled estimate for display; inference uses ``A_cond`` / ``pi_cond``.
+    condition_weights
+        Separate W_k and b_k per condition and state (exact, no pooling).
+        Nested comparison with the default, where emissions are shared
+        across conditions. ``W`` and ``b`` then hold the frame-weighted
+        average for display; prediction uses ``W_cond`` / ``b_cond``. Not
+        combinable with share_weights, hier_tau, rank, elasticnet or
+        observed_state.
+    group_noise
+        Diagonal noise per noise group (``SessionSet.noise_group``, e.g.
+        animal x phase), per state and output; requires covariance='diag'
+        and hier_tau. The weight M-step is then exact generalised least
+        squares: each group's frames are weighted by pooled / group
+        variance (weight 1 when all groups are equal). Frames of a group
+        not seen in training are scored with the pooled variance.
+
+    With covariance='diag', hier_tau uses a per-output Schur-complement
+    solve that also handles absent outputs, group_noise and share_weights
+    (slopes shared across states, intercepts per animal and state). Each
+    animal's intercept is free; the group intercept, used for held-out
+    animals, is the frame-weighted mean of the animal intercepts.
     """
 
     n_states: int = 3
@@ -461,6 +494,10 @@ class FitConfig:
     hier_tau: float | None = None
     seed: int = 20261104
     verbose: bool = False
+    covariance: str = "full"  # 'full' | 'diag'
+    condition_transitions: bool = False
+    condition_weights: bool = False
+    group_noise: bool = False
 
 
 # ----------------------------------------------------------------- figures --

@@ -11,7 +11,8 @@ memory is O(T_total * K) plus one batch of O(S_b * Tmax_b * K).
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -19,6 +20,8 @@ from .config import FitConfig
 
 if TYPE_CHECKING:
     import pandas as pd
+
+    from .data import SessionSet
 
 
 def _lse(a: np.ndarray, axis: int) -> np.ndarray:
@@ -55,25 +58,55 @@ class SwitchingGLM:
     def __init__(self, cfg: FitConfig | None = None):
         self.cfg = FitConfig() if cfg is None else cfg
         self.K = self.cfg.n_states
-        self.A = self.pi = self.W = self.b = self.S = None
+        # Set by fit() / from_dict(); typed as arrays so callers need no None checks.
+        self.A: np.ndarray = None  # type: ignore[assignment]
+        self.pi: np.ndarray = None  # type: ignore[assignment]
+        self.W: np.ndarray = None  # type: ignore[assignment]
+        self.b: np.ndarray = None  # type: ignore[assignment]
+        self.S: np.ndarray = None  # type: ignore[assignment]
         self.ll_trace_: list[float] = []
         self.ll_: float = np.nan
         self.converged_: bool = False
         self.W_animal: dict = {}  # animal -> [W_k]; empty = complete pooling
         self.b_animal: dict = {}
+        # Per-condition parameters (FitConfig.condition_transitions /
+        # condition_weights); empty = shared across conditions.
+        self.A_cond: dict = {}
+        self.pi_cond: dict = {}
+        self.W_cond: dict = {}  # condition -> (K, D, P)
+        self.b_cond: dict = {}
+        self.S_group: dict = {}  # noise group -> (K, D, D) diagonal
 
     # ------------------------------------------------------------ batching --
     @classmethod
-    def _batches(cls, ss, max_elems: int | None = None) -> list[dict]:
+    def _batches(
+        cls, ss, max_elems: int | None = None, by: np.ndarray | None = None
+    ) -> list[dict]:
         """Group sessions into length-bucketed batches of frame INDICES.
 
         Sorting by length before grouping keeps padding waste small: a batch
         of similar-length sessions pads to near their common length rather
-        than to the global maximum.
+        than to the global maximum. With ``by`` (a per-frame label, constant
+        within a sequence), sequences are batched per label and each batch
+        carries it as ``"cond"``.
         """
         max_elems = cls.MAX_BATCH_ELEMS if max_elems is None else max_elems
-        seqs = sorted((idx for idx, _, _ in ss.sequences()), key=len, reverse=True)
-        out, cur = [], []
+        seqs = [idx for idx, _, _ in ss.sequences()]
+        if by is None:
+            return cls._pack(seqs, max_elems)
+        out = []
+        for c in sorted({by[i[0]] for i in seqs}, key=str):
+            for bt in cls._pack([i for i in seqs if by[i[0]] == c], max_elems):
+                bt["cond"] = c
+                out.append(bt)
+        return out
+
+    @staticmethod
+    def _pack(seqs: list, max_elems: int) -> list[dict]:
+        """Length-bucket sequences (index arrays) into padded batches."""
+        seqs = sorted(seqs, key=len, reverse=True)
+        out: list[list[np.ndarray]] = []
+        cur: list[np.ndarray] = []
         for idx in seqs:
             trial = [*cur, idx]
             if cur and len(trial) * len(trial[0]) > max_elems:
@@ -96,6 +129,90 @@ class SwitchingGLM:
             )
         return packed
 
+    # ---------------------------------------------------- missing / groups --
+    def _mask(self, ss: SessionSet) -> np.ndarray | None:
+        """Presence mask of Y (True = observed), or None when all entries are finite."""
+        fin = np.isfinite(ss.Y)
+        if fin.all():
+            return None
+        if self.cfg.covariance != "diag":
+            raise ValueError(
+                "Y has missing (non-finite) entries; set covariance='diag' to marginalise them."
+            )
+        return fin
+
+    @staticmethod
+    def _conditions(ss: SessionSet) -> np.ndarray:
+        c = getattr(ss, "condition", None)
+        if c is None:
+            raise ValueError("this configuration needs SessionSet.condition (per-frame labels)")
+        return np.asarray(c)
+
+    def _make_batches(self, ss: SessionSet) -> list[dict]:
+        by = self._conditions(ss) if (self.cfg.condition_transitions or self.A_cond) else None
+        return self._batches(ss, by=by)
+
+    def _trans(self, bt: dict) -> tuple[np.ndarray, np.ndarray]:
+        """Transition matrix and initial distribution for one batch."""
+        if self.A_cond:
+            c = bt.get("cond")
+            if c not in self.A_cond:
+                raise ValueError(f"condition {c!r} was not seen in training")
+            return self.A_cond[c], self.pi_cond[c]
+        return self.A, self.pi
+
+    @staticmethod
+    def _row_groups(M: np.ndarray, idx: np.ndarray) -> tuple[np.ndarray, list[np.ndarray]]:
+        """Distinct presence patterns among rows ``idx`` of ``M`` and their row indices."""
+        pats, inv = np.unique(M[idx], axis=0, return_inverse=True)
+        inv = np.asarray(inv).ravel()
+        return pats, [idx[inv == i] for i in range(len(pats))]
+
+    @staticmethod
+    def _solve_by_pattern(
+        gram: Callable[[np.ndarray], np.ndarray],
+        C: np.ndarray,
+        Reg: np.ndarray,
+        pats: np.ndarray,
+        groups: list[np.ndarray],
+    ) -> np.ndarray:
+        """Per-output normal equations when outputs are missing on some rows.
+
+        Output d solves (sum of ``gram(rows)`` over row groups where d is
+        present + Reg) beta_d = C_d; ``C`` must already exclude absent entries
+        (zero-filled Y). Outputs with the same presence profile share a solve;
+        an output never present keeps zero weights.
+        """
+        Gp = [gram(r) for r in groups]
+        beta = np.zeros_like(C, dtype=float)
+        prof, inv = np.unique(np.asarray(pats).T, axis=0, return_inverse=True)
+        inv = np.asarray(inv).ravel()
+        for j, pr in enumerate(prof):
+            if not pr.any():
+                continue
+            dims = np.flatnonzero(inv == j)
+            G = sum(Gp[i] for i in np.flatnonzero(pr))
+            beta[:, dims] = np.linalg.solve(G + Reg, C[:, dims])
+        return beta
+
+    def _wls(
+        self, ss: SessionSet, M: np.ndarray | None, idx: np.ndarray, w: np.ndarray, lam: float
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Weighted ridge (bias unpenalised) on rows ``idx``; NaN outputs per ``M`` skipped."""
+        P = ss.X.shape[1]
+        Xb = np.column_stack([ss.X[idx], np.ones(idx.size)])
+        Xw = Xb * w[:, None]
+        Reg = lam * np.eye(P + 1)
+        Reg[-1, -1] = 0.0
+        if M is None:
+            beta = np.linalg.solve(Xw.T @ Xb + Reg, Xw.T @ ss.Y[idx])
+        else:
+            Mi = M[idx]
+            C = Xw.T @ np.where(Mi, ss.Y[idx], 0.0)
+            pats, groups = self._row_groups(Mi, np.arange(idx.size))
+            beta = self._solve_by_pattern(lambda r: Xw[r].T @ Xb[r], C, Reg, pats, groups)
+        return beta[:P].T, beta[P]
+
     # ---------------------------------------------------------- emissions --
     def _state_mean(self, ss, k: int) -> np.ndarray:
         """Return the (T, D) mean for state k.
@@ -103,6 +220,15 @@ class SwitchingGLM:
         Uses per-animal weights where the animal was seen during fitting and
         the group weights otherwise.
         """
+        if getattr(self, "W_cond", None):
+            cond = self._conditions(ss)
+            out = np.empty((len(ss.X), self.W.shape[1]))
+            for c in np.unique(cond):
+                if c not in self.W_cond:
+                    raise ValueError(f"condition {c!r} was not seen in training")
+                m = cond == c
+                out[m] = ss.X[m] @ self.W_cond[c][k].T + self.b_cond[c][k]
+            return out
         if not getattr(self, "W_animal", None):
             return ss.X @ self.W[k].T + self.b[k]
         out = ss.X @ self.W[k].T + self.b[k]
@@ -119,6 +245,7 @@ class SwitchingGLM:
         """
         Y = ss.Y
         D = Y.shape[1]
+        M = self._mask(ss)
         out = np.empty((len(ss.X), self.K))
         for k in range(self.K):
             R = Y - self._state_mean(ss, k)
@@ -126,7 +253,20 @@ class SwitchingGLM:
             # M-step), so the reported S is the covariance scored here. The
             # guards below only matter for an S loaded from elsewhere.
             Sk = self.S[k]
-            if D == 1:
+            if self.S_group and getattr(ss, "noise_group", None) is not None:
+                out[:, k] = self._log_emission_groups(ss, R, M, k)
+            elif self.cfg.covariance == "diag" and (D > 1 or M is not None):
+                vd = np.maximum(np.diag(Sk), self.cfg.var_floor)
+                if M is None:
+                    out[:, k] = -0.5 * (
+                        D * np.log(2 * np.pi) + np.log(vd).sum() + (R**2) @ (1.0 / vd)
+                    )
+                else:  # absent outputs marginalised out
+                    R0 = np.where(M, R, 0.0)
+                    out[:, k] = -0.5 * (
+                        M @ (np.log(2 * np.pi) + np.log(vd)) + (R0**2) @ (1.0 / vd)
+                    )
+            elif D == 1:
                 v = max(float(Sk[0, 0]), self.cfg.var_floor)
                 out[:, k] = -0.5 * (np.log(2 * np.pi * v) + R[:, 0] ** 2 / v)
             else:
@@ -141,6 +281,21 @@ class SwitchingGLM:
                 )
         return out
 
+    def _log_emission_groups(
+        self, ss: SessionSet, R: np.ndarray, M: np.ndarray | None, k: int
+    ) -> np.ndarray:
+        """Diagonal log-density with each noise group's variance (pooled if unseen)."""
+        grp = np.asarray(ss.noise_group)
+        out = np.empty(len(R))
+        for g in np.unique(grp):
+            m = grp == g
+            Sg = self.S_group[g][k] if g in self.S_group else self.S[k]
+            vd = np.maximum(np.diag(Sg), self.cfg.var_floor)
+            Mg = np.ones((int(m.sum()), R.shape[1]), bool) if M is None else M[m]
+            R0 = np.where(Mg, R[m], 0.0)
+            out[m] = -0.5 * (Mg @ (np.log(2 * np.pi) + np.log(vd)) + (R0**2) @ (1.0 / vd))
+        return out
+
     @staticmethod
     def _gather(flat: np.ndarray, bt: dict) -> np.ndarray:
         """Scatter flat per-frame values into this batch's padded layout."""
@@ -153,10 +308,11 @@ class SwitchingGLM:
     def _fb_batch(self, logB: np.ndarray, bt: dict):
         S, Tm, K = bt["S"], bt["Tm"], self.K
         lens, valid = bt["lens"], bt["valid"]
-        logA = np.log(self.A + 1e-300)
+        A, pi = self._trans(bt)
+        logA = np.log(A + 1e-300)
 
         la = np.full((S, Tm, K), -np.inf)
-        la[:, 0, :] = np.log(self.pi + 1e-300) + logB[:, 0, :]
+        la[:, 0, :] = np.log(pi + 1e-300) + logB[:, 0, :]
         for t in range(1, Tm):
             m = lens > t
             if not m.any():
@@ -196,21 +352,27 @@ class SwitchingGLM:
     def _e_step(self, ss, batches, logB_flat):
         """Run forward-backward over all batches.
 
-        Returns flat posteriors (T_total, K), summed xi, total LL, and the
-        summed first-frame posteriors for pi.
+        Returns flat posteriors (T_total, K), summed xi, total LL, the
+        summed first-frame posteriors for pi, and {condition: (xi, p0)}
+        (key None when batches carry no condition).
         """
         gamma = np.zeros((len(ss.X), self.K))
         xi = np.zeros((self.K, self.K))
         p0 = np.zeros(self.K)
         ll = 0.0
+        by_cond: dict = {}
         for bt in batches:
             g, x, ll_b = self._fb_batch(self._gather(logB_flat, bt), bt)
             m = bt["valid"]
             gamma[bt["idx"][m]] = g[m]
             xi += x
-            p0 += g[:, 0, :].sum(0)
+            g0 = g[:, 0, :].sum(0)
+            p0 += g0
             ll += ll_b
-        return gamma, xi, p0, ll
+            c = bt.get("cond")
+            xc, pc = by_cond.get(c, (np.zeros((self.K, self.K)), np.zeros(self.K)))
+            by_cond[c] = (xc + x, pc + g0)
+        return gamma, xi, p0, ll, by_cond
 
     # --------------------------------------------------------- M-step bits --
     @staticmethod
@@ -350,23 +512,44 @@ class SwitchingGLM:
             per[a] = (Wg + d[:P].T, bg + d[P])
         return Wg, bg, per
 
-    def _init(self, ss, rng):
+    def _init(self, ss: SessionSet, rng: np.random.Generator, M: np.ndarray | None = None) -> None:
         X, Y = ss.X, ss.Y
         P, D = X.shape[1], Y.shape[1]
-        Xb = np.column_stack([X, np.ones(len(X))])
-        W0, b0 = self._ridge_solve(Xb.T @ Xb, Xb.T @ Y, P, self.cfg.ridge)
+        if M is None:
+            Xb = np.column_stack([X, np.ones(len(X))])
+            W0, b0 = self._ridge_solve(Xb.T @ Xb, Xb.T @ Y, P, self.cfg.ridge)
+        else:
+            W0, b0 = self._wls(ss, M, np.arange(len(X)), np.ones(len(X)), self.cfg.ridge)
         R = Y - (X @ W0.T + b0)
+        sd = R.std(0) if M is None else np.nanstd(R, 0)
         self.W = np.stack(
             [W0 * (1.0 + 0.15 * rng.standard_normal(W0.shape)) for _ in range(self.K)]
         )
-        self.b = np.stack([b0 + 0.15 * rng.standard_normal(D) * R.std(0) for _ in range(self.K)])
-        s = np.atleast_2d(np.cov(R.T)) if D > 1 else np.array([[R.var()]])
+        self.b = np.stack([b0 + 0.15 * rng.standard_normal(D) * sd for _ in range(self.K)])
+        if self.cfg.covariance == "diag" and D > 1:
+            s = np.diag(np.nanvar(R, axis=0, ddof=1))
+        elif D > 1:
+            s = np.atleast_2d(np.cov(R.T))
+        else:
+            s = np.array([[R.var() if M is None else np.nanvar(R)]])
         floor = self.cfg.var_floor * np.eye(D)
         self.S = np.stack([s * (0.5 + rng.random()) + floor for _ in range(self.K)])
         A = np.full((self.K, self.K), 1.0 / max(self.K, 1))
         np.fill_diagonal(A, 0.9)
         self.A = A / A.sum(1, keepdims=True)
         self.pi = np.full(self.K, 1.0 / self.K)
+        self.A_cond, self.pi_cond, self.W_cond, self.b_cond = {}, {}, {}, {}
+        self.S_group = {}
+        if self.cfg.group_noise:
+            self.S_group = {g: self.S.copy() for g in np.unique(np.asarray(ss.noise_group))}
+        if self.cfg.condition_transitions or self.cfg.condition_weights:
+            conds = np.unique(self._conditions(ss))
+            if self.cfg.condition_transitions:
+                self.A_cond = {c: self.A.copy() for c in conds}
+                self.pi_cond = {c: self.pi.copy() for c in conds}
+            if self.cfg.condition_weights:
+                self.W_cond = {c: self.W.copy() for c in conds}
+                self.b_cond = {c: self.b.copy() for c in conds}
 
     # ----------------------------------------------------------------- fit --
     def fit(self, ss, verbose: bool | None = None) -> SwitchingGLM:  # noqa: C901
@@ -389,13 +572,21 @@ class SwitchingGLM:
                     f"observed_state has {n_obs} distinct states but "
                     f"n_states={self.K}; set n_states={n_obs}."
                 )
-        batches = self._batches(ss)
+        self._check_options(ss)
+        M = self._mask(ss)
+        batches = self._make_batches(ss)
         P, D = ss.X.shape[1], ss.Y.shape[1]
         Xb = np.column_stack([ss.X, np.ones(len(ss.X))])
         Y = ss.Y
+        all_idx = np.arange(len(Y))
         animals = sorted(np.unique(ss.animal).tolist())
         idx_by_animal = {a: np.flatnonzero(ss.animal == a) for a in animals}
         self.W_animal, self.b_animal = {}, {}
+        cells = (
+            self._hier_cells(ss, M)
+            if cfg.hier_tau is not None and cfg.covariance == "diag"
+            else []
+        )
 
         self._alpha = cfg.ridge
         if cfg.penalty == "elasticnet":
@@ -405,13 +596,19 @@ class SwitchingGLM:
         for r in range(cfg.n_restarts):
             rng = np.random.default_rng(cfg.seed + 1000 * r)
             self.W_animal, self.b_animal = {}, {}
-            self._init(ss, rng)
+            self._init(ss, rng, M)
             prev, trace, converged, it, ll = -np.inf, [], False, 0, -np.inf
 
             for it in range(cfg.max_iter):  # noqa: B007 - read after the loop
-                gamma, xi, p0, ll = self._e_step(ss, batches, self._log_emission_flat(ss))
+                gamma, xi, p0, ll, by_cond = self._e_step(ss, batches, self._log_emission_flat(ss))
 
-                if cfg.share_weights:
+                if cfg.hier_tau is not None and cfg.covariance == "diag":
+                    self._m_step_hier(ss, M, gamma, cells)
+                elif cfg.condition_weights:
+                    self._m_step_condition_weights(ss, M, gamma)
+                elif cfg.share_weights and M is not None:
+                    self._m_step_shared_masked(ss, M, gamma)
+                elif cfg.share_weights:
                     # One W pooled across states; bias stays state-specific.
                     # Solve the joint problem with a shared slope block and K
                     # free intercepts, so b_k is not absorbed into W.
@@ -457,6 +654,9 @@ class SwitchingGLM:
                         self.W[k], self.b[k] = self._enet_solve(
                             ss.X, Y, gamma[:, k], self._alpha, cfg
                         )
+                elif M is not None:
+                    for k in range(self.K):  # weights, absent outputs skipped
+                        self.W[k], self.b[k] = self._wls(ss, M, all_idx, gamma[:, k], cfg.ridge)
                 else:
                     for k in range(self.K):  # weights
                         Xw = Xb * gamma[:, k][:, None]
@@ -468,13 +668,27 @@ class SwitchingGLM:
                 for k in range(self.K):  # covariances
                     Rk = Y - self._state_mean(ss, k)
                     w = gamma[:, k]
-                    self.S[k] = (Rk * w[:, None]).T @ Rk / max(
-                        w.sum(), 1.0
-                    ) + cfg.var_floor * np.eye(D)
+                    if cfg.covariance == "diag":
+                        if M is None:
+                            v = w @ Rk**2 / max(w.sum(), 1.0)
+                        else:
+                            v = (w @ np.where(M, Rk, 0.0) ** 2) / np.maximum(w @ M, 1.0)
+                        self.S[k] = np.diag(v) + cfg.var_floor * np.eye(D)
+                        if cfg.group_noise:
+                            self._update_group_noise(ss, M, Rk, w, k)
+                    else:
+                        self.S[k] = (Rk * w[:, None]).T @ Rk / max(
+                            w.sum(), 1.0
+                        ) + cfg.var_floor * np.eye(D)
 
                 A = np.maximum(xi + cfg.sticky * np.eye(self.K), 1e-12)
                 self.A = A / A.sum(1, keepdims=True)
                 self.pi = p0 / max(p0.sum(), 1e-12)
+                if cfg.condition_transitions:
+                    for c, (xc, pc) in by_cond.items():
+                        Ac = np.maximum(xc + cfg.sticky * np.eye(self.K), 1e-12)
+                        self.A_cond[c] = Ac / Ac.sum(1, keepdims=True)
+                        self.pi_cond[c] = pc / max(pc.sum(), 1e-12)
 
                 if cfg.observed_state:
                     # Fit the emissions once, then score under the fitted
@@ -507,6 +721,11 @@ class SwitchingGLM:
                     converged,
                     {a: list(v) for a, v in self.W_animal.items()},
                     {a: list(v) for a, v in self.b_animal.items()},
+                    {c: v.copy() for c, v in self.A_cond.items()},
+                    {c: v.copy() for c, v in self.pi_cond.items()},
+                    {c: v.copy() for c, v in self.W_cond.items()},
+                    {c: v.copy() for c, v in self.b_cond.items()},
+                    {g: v.copy() for g, v in self.S_group.items()},
                 )
 
         (
@@ -519,6 +738,11 @@ class SwitchingGLM:
             self.converged_,
             self.W_animal,
             self.b_animal,
+            self.A_cond,
+            self.pi_cond,
+            self.W_cond,
+            self.b_cond,
+            self.S_group,
         ) = best
         self.ll_ = float(best_ll)
         if not cfg.observed_state:
@@ -528,6 +752,244 @@ class SwitchingGLM:
             # keep meaning observed state k.
             self._order_states(ss)
         return self
+
+    def _check_options(self, ss: SessionSet) -> None:
+        """Reject option combinations the M-step does not implement."""
+        cfg = self.cfg
+        if cfg.covariance not in ("full", "diag"):
+            raise ValueError(f"covariance must be 'full' or 'diag', got {cfg.covariance!r}")
+        other = (
+            cfg.hier_tau is not None
+            or cfg.rank is not None
+            or cfg.penalty == "elasticnet"
+            or cfg.observed_state
+        )
+        if cfg.condition_weights and (cfg.share_weights or other):
+            raise ValueError(
+                "condition_weights cannot be combined with share_weights, hier_tau, "
+                "rank, elasticnet or observed_state"
+            )
+        hier_diag = cfg.hier_tau is not None and cfg.covariance == "diag"
+        if hier_diag and cfg.hier_tau is not None and cfg.hier_tau <= 0:
+            raise ValueError("hier_tau must be > 0")
+        if cfg.group_noise:
+            if not hier_diag:
+                raise ValueError("group_noise needs covariance='diag' and hier_tau")
+            g = getattr(ss, "noise_group", None)
+            if g is None or len(g) != len(ss.X):
+                raise ValueError("group_noise needs SessionSet.noise_group (one label per frame)")
+        if (
+            not np.isfinite(ss.Y).all()
+            and other
+            and not (
+                hier_diag
+                and cfg.rank is None
+                and cfg.penalty != "elasticnet"
+                and not cfg.observed_state
+            )
+        ):
+            raise ValueError(
+                "missing outputs are supported with plain ridge, share_weights and "
+                "hier_tau (covariance='diag') only"
+            )
+        if cfg.condition_transitions or cfg.condition_weights:
+            cond = self._conditions(ss)
+            if len(cond) != len(ss.X):
+                raise ValueError("SessionSet.condition must have one label per frame")
+            for idx, _, _ in ss.sequences():
+                if np.unique(cond[idx]).size != 1:
+                    raise ValueError("SessionSet.condition must be constant within a sequence")
+
+    @staticmethod
+    def _hier_cells(ss: SessionSet, M: np.ndarray | None) -> list[tuple]:
+        """Row sets with one animal, one noise group and one presence pattern each."""
+        T, D = ss.Y.shape
+        an = np.asarray(ss.animal)
+        grp = np.asarray(ss.noise_group) if getattr(ss, "noise_group", None) is not None else an
+        Mf = np.ones((T, D), bool) if M is None else M
+        pats, pid = np.unique(Mf, axis=0, return_inverse=True)
+        pid = np.asarray(pid).ravel()
+        _, ai = np.unique(an, return_inverse=True)
+        _, gi = np.unique(grp, return_inverse=True)
+        key = (np.asarray(ai).ravel() * (gi.max() + 1) + np.asarray(gi).ravel()) * len(pats) + pid
+        _, inv = np.unique(key, return_inverse=True)
+        inv = np.asarray(inv).ravel()
+        cells = []
+        for c in range(inv.max() + 1):
+            rows = np.flatnonzero(inv == c)
+            cells.append((an[rows[0]], grp[rows[0]], pats[pid[rows[0]]], rows))
+        return cells
+
+    def _m_step_hier(
+        self, ss: SessionSet, M: np.ndarray | None, gamma: np.ndarray, cells: list[tuple]
+    ) -> None:
+        """Partial pooling W_a = W_group + delta_a, per output, by Schur complement.
+
+        Per output d and state k (or summed over states under share_weights):
+        each animal's frames give a centred Gram G_a and cross-product c_a
+        (intercept profiled out per animal and state), weighted by each noise
+        group's precision relative to the pooled variance. With ridge alpha on
+        W_group and hier_tau on delta_a:
+
+            (sum_a [G_a - G_a (G_a + tau I)^-1 G_a] + alpha I) w
+                = sum_a [c_a - G_a (G_a + tau I)^-1 c_a]
+            delta_a = (G_a + tau I)^-1 (c_a - G_a w)
+
+        One Cholesky factor per animal and output; absent outputs only use
+        the cells where they are present.
+        """
+        cfg = self.cfg
+        P, D, K = ss.X.shape[1], ss.Y.shape[1], self.K
+        Y0 = ss.Y if M is None else np.where(M, ss.Y, 0.0)
+        raw = self._hier_raw(ss, Y0, gamma, cells)
+        animals = sorted({c[0] for c in cells}, key=str)
+        an = np.asarray(ss.animal)
+        n_ak = {a: gamma[an == a].sum(0) for a in animals}  # (K,) frames per animal, state
+        Wg, bg = np.zeros((K, D, P)), np.zeros((K, D))
+        Wa = {a: np.zeros((K, D, P)) for a in animals}
+        ba = {a: np.zeros((K, D)) for a in animals}
+        states = [list(range(K))] if cfg.share_weights else [[k] for k in range(K)]
+        for ks in states:
+            for d in range(D):
+                parts = {}
+                for a in animals:
+                    cs = [self._hier_centred(raw[k], a, d) for k in ks]
+                    if any(c is not None for c in cs):
+                        parts[a] = cs
+                w, wa = self._hier_solve(parts, float(cfg.ridge), float(cfg.hier_tau or 0.0), P)
+                for k in ks:
+                    Wg[k, d] = w
+                    for a in animals:
+                        Wa[a][k, d] = wa.get(a, w)
+                for a, cs in parts.items():
+                    for k, c in zip(ks, cs, strict=True):
+                        if c is not None:
+                            ba[a][k, d] = c[3] - c[2] @ wa[a]
+                for k in ks:  # group intercept (held-out animals): frame-weighted mean
+                    wts = np.array([n_ak[a][k] for a in parts])
+                    if wts.sum() > 0:
+                        bg[k, d] = wts @ np.array([ba[a][k, d] for a in parts]) / wts.sum()
+        self.W, self.b = Wg, bg
+        self.W_animal = {a: [Wa[a][k] for k in range(K)] for a in animals}
+        self.b_animal = {a: [ba[a][k] for k in range(K)] for a in animals}
+
+    def _hier_raw(
+        self, ss: SessionSet, Y0: np.ndarray, gamma: np.ndarray, cells: list[tuple]
+    ) -> list[list[tuple]]:
+        """Responsibility-weighted sums per state and cell, with group precision weights."""
+        out = []
+        for k in range(self.K):
+            per = []
+            for a, g, pat, rows in cells:
+                w = gamma[rows, k]
+                Xr = ss.X[rows]
+                Xw = Xr * w[:, None]
+                om = (
+                    np.diag(self.S[k]) / np.diag(self.S_group[g][k])
+                    if self.S_group
+                    else np.ones(ss.Y.shape[1])
+                )
+                per.append(
+                    (a, pat, om, w.sum(), Xw.sum(0), Xw.T @ Xr, w @ Y0[rows], Xw.T @ Y0[rows])
+                )
+            out.append(per)
+        return out
+
+    @staticmethod
+    def _hier_centred(
+        raw_k: list[tuple], a: Any, d: int
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float] | None:
+        """Centred (G, c, x_mean, y_mean) for animal a and output d, or None if absent."""
+        n = sy = 0.0
+        sx: np.ndarray | None = None
+        xx: np.ndarray | None = None
+        xy: np.ndarray | None = None
+        for a2, pat, om, n_, sx_, xx_, sy_, xy_ in raw_k:
+            if a2 != a or not pat[d]:
+                continue
+            o = om[d]
+            n, sy = n + o * n_, sy + o * sy_[d]
+            sx = o * sx_ if sx is None else sx + o * sx_
+            xx = o * xx_ if xx is None else xx + o * xx_
+            xy = o * xy_[:, d] if xy is None else xy + o * xy_[:, d]
+        if sx is None or xx is None or xy is None or n <= 0:
+            return None
+        return xx - np.outer(sx, sx) / n, xy - sx * sy / n, sx / n, sy / n
+
+    @staticmethod
+    def _hier_solve(parts: dict, alpha: float, tau: float, P: int) -> tuple[np.ndarray, dict]:
+        """Group slope and per-animal slopes from centred (G, c) summed over the parts' states."""
+        from scipy.linalg import (  # type: ignore[import-untyped]
+            cho_solve,
+            cholesky,
+            solve_triangular,
+        )
+
+        eye = np.eye(P)
+        H, r, fac, Gc = alpha * eye, np.zeros(P), {}, {}
+        for a, cs in parts.items():
+            G = sum(c[0] for c in cs if c is not None)
+            cv = sum(c[1] for c in cs if c is not None)
+            L = cholesky(G + tau * eye, lower=True)
+            Z = solve_triangular(L, G, lower=True)
+            H = H + G - Z.T @ Z
+            r = r + cv - Z.T @ solve_triangular(L, cv, lower=True)
+            fac[a], Gc[a] = L, (G, cv)
+        w = np.linalg.solve(H, r)
+        wa = {a: w + cho_solve((fac[a], True), cv - G @ w) for a, (G, cv) in Gc.items()}
+        return w, wa
+
+    def _update_group_noise(
+        self, ss: SessionSet, M: np.ndarray | None, Rk: np.ndarray, w: np.ndarray, k: int
+    ) -> None:
+        """Diagonal noise per noise group for state k (pooled S[k] is set by the caller)."""
+        grp = np.asarray(ss.noise_group)
+        D = Rk.shape[1]
+        for g in self.S_group:
+            m = grp == g
+            R0 = Rk[m] if M is None else np.where(M[m], Rk[m], 0.0)
+            pres = np.ones((int(m.sum()), D)) if M is None else M[m]
+            v = (w[m] @ R0**2) / np.maximum(w[m] @ pres, 1.0)
+            self.S_group[g][k] = np.diag(v) + self.cfg.var_floor * np.eye(D)
+
+    def _m_step_condition_weights(
+        self, ss: SessionSet, M: np.ndarray | None, gamma: np.ndarray
+    ) -> None:
+        """Separate ridge per condition and state; W, b become frame-weighted averages."""
+        cond = self._conditions(ss)
+        n = {}
+        for c in self.W_cond:
+            idx = np.flatnonzero(cond == c)
+            n[c] = idx.size
+            for k in range(self.K):
+                Wk, bk = self._wls(ss, M, idx, gamma[idx, k], self.cfg.ridge)
+                self.W_cond[c][k], self.b_cond[c][k] = Wk, bk
+        tot = max(sum(n.values()), 1)
+        self.W = sum(n[c] * self.W_cond[c] for c in self.W_cond) / tot
+        self.b = sum(n[c] * self.b_cond[c] for c in self.b_cond) / tot
+
+    def _m_step_shared_masked(self, ss: SessionSet, M: np.ndarray, gamma: np.ndarray) -> None:
+        """share_weights M-step when some outputs are absent on some rows."""
+        P, K = ss.X.shape[1], self.K
+        C = np.column_stack([ss.X, gamma]).T @ np.where(M, ss.Y, 0.0)
+
+        def gram(r: np.ndarray) -> np.ndarray:
+            Xr, gr = ss.X[r], gamma[r]
+            G = np.zeros((P + K, P + K))
+            G[:P, :P] = Xr.T @ Xr
+            xw = Xr.T @ gr
+            G[:P, P:] = xw
+            G[P:, :P] = xw.T
+            G[P:, P:] = np.diag(gr.sum(0))
+            return G
+
+        Reg = self.cfg.ridge * np.eye(P + K)
+        Reg[P:, P:] = 0.0
+        pats, groups = self._row_groups(M, np.arange(len(ss.Y)))
+        beta = self._solve_by_pattern(gram, C, Reg, pats, groups)
+        for k in range(K):
+            self.W[k] = beta[:P].T
+            self.b[k] = beta[P + k]
 
     def _select_alpha(self, ss, animals, idx_by_animal, verbose):
         """Pick the elastic-net alpha on a held-out VALIDATION animal.
@@ -620,6 +1082,13 @@ class SwitchingGLM:
         for a in self.W_animal:
             self.W_animal[a] = [self.W_animal[a][i] for i in o]
             self.b_animal[a] = [self.b_animal[a][i] for i in o]
+        for c in self.A_cond:
+            self.A_cond[c] = self.A_cond[c][np.ix_(o, o)]
+            self.pi_cond[c] = self.pi_cond[c][o]
+        for c in self.W_cond:
+            self.W_cond[c], self.b_cond[c] = self.W_cond[c][o], self.b_cond[c][o]
+        for g in self.S_group:
+            self.S_group[g] = self.S_group[g][o]
 
     # ------------------------------------------------------------ inference
     def posteriors(self, ss) -> np.ndarray:
@@ -627,7 +1096,7 @@ class SwitchingGLM:
 
         Uses future observations -- a fit statistic, not a prediction.
         """
-        return self._e_step(ss, self._batches(ss), self._log_emission_flat(ss))[0]
+        return self._e_step(ss, self._make_batches(ss), self._log_emission_flat(ss))[0]
 
     def posterior_occupancy(self, ss) -> np.ndarray:
         """Mean posterior probability of each state over all frames."""
@@ -635,7 +1104,7 @@ class SwitchingGLM:
 
     def log_likelihood(self, ss) -> float:
         """Total marginal log-likelihood (nats), summed over sessions."""
-        return self._e_step(ss, self._batches(ss), self._log_emission_flat(ss))[3]
+        return self._e_step(ss, self._make_batches(ss), self._log_emission_flat(ss))[3]
 
     def filtered_predict(self, ss) -> np.ndarray:
         """One-step-ahead prediction under FILTERED (causal) state beliefs.
@@ -644,18 +1113,19 @@ class SwitchingGLM:
         from them is circular. Held-out performance must use this.
         """
         logB_flat = self._log_emission_flat(ss)
-        logA = np.log(self.A + 1e-300)
         D = ss.Y.shape[1]
         mu_flat = np.stack([self._state_mean(ss, k) for k in range(self.K)], axis=1)  # (T, K, D)
-        out = np.zeros_like(ss.Y)
-        for bt in self._batches(ss):
+        out = np.zeros(ss.Y.shape)
+        for bt in self._make_batches(ss):
+            A, pi = self._trans(bt)
+            logA = np.log(A + 1e-300)
             logB = self._gather(logB_flat, bt)
             S, Tm = bt["S"], bt["Tm"]
             mu = np.zeros((S, Tm, self.K, D))
             m = bt["valid"]
             mu[m] = mu_flat[bt["idx"][m]]
             Yp = np.zeros((S, Tm, D))
-            la = np.tile(np.log(self.pi + 1e-300), (S, 1))
+            la = np.tile(np.log(pi + 1e-300), (S, 1))
             for t in range(Tm):
                 pred = la if t == 0 else _lse(la[:, :, None] + logA[None], 1)
                 p = np.exp(pred - _lse(pred, axis=1)[:, None])
@@ -665,9 +1135,10 @@ class SwitchingGLM:
             out[bt["idx"][m]] = Yp[m]
         return out
 
-    def stationary(self) -> np.ndarray:
-        """Stationary state distribution: leading left eigenvector of A."""
-        w, V = np.linalg.eig(self.A.T)
+    def stationary(self, cond: Any = None) -> np.ndarray:
+        """Stationary state distribution: leading left eigenvector of A (of ``cond``'s A)."""
+        A = self.A if cond is None else self.A_cond[cond]
+        w, V = np.linalg.eig(A.T)
         v = np.real(V[:, int(np.argmin(np.abs(w - 1.0)))])
         v = np.abs(v)
         return v / v.sum()
@@ -709,6 +1180,15 @@ class SwitchingGLM:
                 if m.any():
                     out[m] = self._state_mean(ss, k)[m]
             return out
+        if self.A_cond:  # each condition mixes by its own stationary distribution
+            cond = self._conditions(ss)
+            out = np.zeros(ss.Y.shape)
+            for k in range(self.K):
+                mu = self._state_mean(ss, k)
+                for c in np.unique(cond):
+                    m = cond == c
+                    out[m] += self.stationary(c)[k] * mu[m]
+            return out
         pi = self.stationary()
         out = np.zeros_like(ss.Y)
         for k in range(self.K):
@@ -718,14 +1198,15 @@ class SwitchingGLM:
     def viterbi(self, ss) -> np.ndarray:
         """MAP state path per frame, in original frame order."""
         logB_flat = self._log_emission_flat(ss)
-        logA = np.log(self.A + 1e-300)
         out = np.zeros(len(ss.X), int)
-        for bt in self._batches(ss):
+        for bt in self._make_batches(ss):
+            A, pi = self._trans(bt)
+            logA = np.log(A + 1e-300)
             logB = self._gather(logB_flat, bt)
             S, Tm, lens = bt["S"], bt["Tm"], bt["lens"]
             d = np.full((S, Tm, self.K), -np.inf)
             psi = np.zeros((S, Tm, self.K), int)
-            d[:, 0, :] = np.log(self.pi + 1e-300) + logB[:, 0, :]
+            d[:, 0, :] = np.log(pi + 1e-300) + logB[:, 0, :]
             for t in range(1, Tm):
                 m = lens > t
                 if not m.any():
@@ -749,15 +1230,19 @@ class SwitchingGLM:
         """Free parameters: per-state W, b and S, plus transitions and initial."""
         K = self.K
         D, P = self.W.shape[1], self.W.shape[2]
-        return K * (P * D + D + D * (D + 1) // 2) + K * (K - 1) + (K - 1)
+        n_cov = D if self.cfg.covariance == "diag" else D * (D + 1) // 2
+        n_w = max(len(self.W_cond), 1)
+        n_t = max(len(self.A_cond), 1)
+        return K * (n_w * (P * D + D) + n_cov) + n_t * (K * (K - 1) + (K - 1))
 
-    def expected_dwell_s(self, fs: float = 40.0) -> np.ndarray:
+    def expected_dwell_s(self, fs: float = 40.0, cond: Any = None) -> np.ndarray:
         """Geometric mean dwell implied by the self-transitions.
 
         Dwell under ~1 s is not credible given GCaMP6f kinetics; raise
         FitConfig.sticky if states flicker at the frame scale.
         """
-        return 1.0 / ((1.0 - np.diag(self.A) + 1e-12) * fs)
+        A = self.A if cond is None else self.A_cond[cond]
+        return 1.0 / ((1.0 - np.diag(A) + 1e-12) * fs)
 
     def to_dict(self) -> dict:
         """Serializable parameter bundle (no SessionSet reference)."""
@@ -773,6 +1258,11 @@ class SwitchingGLM:
             converged=self.converged_,
             W_animal={a: np.stack(v) for a, v in self.W_animal.items()},
             b_animal={a: np.stack(v) for a, v in self.b_animal.items()},
+            A_cond=dict(self.A_cond),
+            pi_cond=dict(self.pi_cond),
+            W_cond=dict(self.W_cond),
+            b_cond=dict(self.b_cond),
+            S_group=dict(self.S_group),
             cfg=vars(self.cfg).copy() if hasattr(self.cfg, "__dict__") else dict(),
         )
 
@@ -787,4 +1277,9 @@ class SwitchingGLM:
         m.converged_ = bool(d["converged"])
         m.W_animal = {a: list(v) for a, v in d.get("W_animal", {}).items()}
         m.b_animal = {a: list(v) for a, v in d.get("b_animal", {}).items()}
+        m.A_cond = dict(d.get("A_cond", {}))
+        m.pi_cond = dict(d.get("pi_cond", {}))
+        m.W_cond = dict(d.get("W_cond", {}))
+        m.b_cond = dict(d.get("b_cond", {}))
+        m.S_group = dict(d.get("S_group", {}))
         return m

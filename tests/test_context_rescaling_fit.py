@@ -649,3 +649,36 @@ def test_entry_decomposition_heldout_and_additive() -> None:
     assert np.abs(eta.pred - eta.obs).max() < 0.05
     p = means.set_index("state")
     assert np.isclose(p.loc["p", "level"] - p.loc["a", "level"], -0.4, atol=0.01)
+
+
+def test_cross_animal_r2_separates_shared_specific_and_offset() -> None:
+    from experiments.context_rescaling.analysis import cross_animal_r2
+
+    def animals(rng, w_of, off_of, n=6, T=800, P=5):
+        out = {}
+        for a in range(n):
+            w, off = w_of(a), off_of(a)
+            days = {}
+            for d in range(3):
+                X = rng.normal(size=(T, P))
+                y = off + X @ w + 0.8 * rng.normal(size=T)
+                days[f"day{d}"] = _stats(X, y)
+            out[f"a{a}"] = days
+        return out
+
+    rng = np.random.default_rng(17)
+    w0 = rng.normal(size=5)
+    shared = cross_animal_r2(animals(rng, lambda a: w0, lambda a: 0.0))
+    ws = [rng.normal(size=5) for _ in range(6)]
+    specific = cross_animal_r2(animals(rng, lambda a: ws[a], lambda a: 0.0))
+    offs = cross_animal_r2(animals(rng, lambda a: w0, lambda a: 2.0 * a))
+    # shared filters: pooling costs nothing; equal data transfers as well as own days
+    assert (shared.r2_loao - shared.r2_within).abs().max() < 0.02
+    assert (shared.r2_cross_matched - shared.r2_within).abs().max() < 0.02
+    assert (specific.r2_within - specific.r2_cross_matched).min() > 0.3
+    # animal-specific filters: across-animal prediction collapses; own days rescue pooling
+    assert (specific.r2_within - specific.r2_loao).min() > 0.3
+    assert (specific.r2_pooled_lodo > specific.r2_loao).all()
+    # pure offsets: refitting the day offset recovers the within-animal fit
+    assert (offs.r2_within - offs.r2_loao).max() > 0.5
+    assert (offs.r2_loao_offset - offs.r2_within).abs().max() < 0.02

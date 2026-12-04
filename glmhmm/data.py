@@ -703,6 +703,12 @@ class SessionSet:
     regions: list
     behavior: np.ndarray
     state_obs: np.ndarray | None = None  # 1 = attending, 0 = not
+    # Per-frame condition label (e.g. "pre"/"post"), constant within a
+    # session; used by FitConfig.condition_transitions / condition_weights.
+    condition: np.ndarray | None = None
+    # Per-frame noise-group label (e.g. "<animal>|<phase>"); used by
+    # FitConfig.group_noise.
+    noise_group: np.ndarray | None = None
 
     def __post_init__(self):
         # feature_groups is typed as ndarray and consumers rely on it:

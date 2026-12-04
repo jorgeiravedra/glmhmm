@@ -32,6 +32,7 @@ from .suffstats import (
     ALPHAS,
     SessionStats,
     Stats,
+    _moments,
     fit,
     gain_decay_sse,
     gain_only,
@@ -41,6 +42,8 @@ from .suffstats import (
     total,
     transfer,
 )
+from .suffstats import r2 as _r2
+from .suffstats import sse as _sse
 
 _BASIS = re.compile(r"\|b(\d+)$")
 # Decay rates (1/s) for the gain+decay model (Q4, §1.9); 0 = gain-only.
@@ -755,3 +758,72 @@ def _accumulate_entries(
         if ent.size:
             eta[st] += parts[:, ent[:, None] + lags].sum(axis=1)
             n_ent[st] += ent.size
+
+
+def cross_animal_r2(
+    days_by_animal: Mapping[str, Mapping[str, Stats]], alphas: Sequence[float] = ALPHAS
+) -> pd.DataFrame:
+    """Within-animal vs pooled vs across-animal held-out R² for one population.
+
+    ``days_by_animal``: animal -> {day: Stats} (one phase). Per animal, all
+    scored on that animal's data, R² = 1 - ΣSSE / ΣSST around each day's mean:
+
+    - ``r2_within``: per-animal leave-one-day-out (the primary scheme, §1.2).
+    - ``r2_pooled_lodo``: leave-one-day-out with the training days of the
+      other animals added (one shared filter, own data included).
+    - ``r2_loao``: fit on the other animals only, scored on all of this
+      animal's days (leave-one-animal-out).
+    - ``r2_loao_offset``: as ``r2_loao`` with each held-out day's offset
+      refit (one parameter per day), so a pure level difference costs nothing.
+    - ``r2_cross_matched``: data-matched transfer. Fit on 2 days of ONE other
+      animal (penalty by leave-one-day-out on those 2 days, as for
+      ``r2_within``), score on all of this animal's days; mean over other
+      animals and day pairs. Same training size as ``r2_within``, so the
+      gap to it is the cost of animal-specific filters, not of data.
+
+    The pooled penalty is chosen by leave-one-animal-out among the training
+    animals only; the held-out animal never informs it.
+    """
+    usable = {a: {k: d for k, d in v.items() if d.n > 0} for a, v in days_by_animal.items()}
+    usable = {a: v for a, v in usable.items() if len(v) >= 2}
+    rows = []
+    for a, own in usable.items():
+        others = [total(v.values()) for b, v in usable.items() if b != a]
+        if len(others) < 2:
+            continue
+        alpha = select_alpha(others, alphas)
+        m = fit(total(others), alpha)
+        e = e_off = s = 0.0
+        for d in own.values():
+            sh, _, _ = _moments(d, m)
+            ed = _sse(d, m)
+            e += ed
+            e_off += ed - d.n * ((d.sy - sh) / d.n) ** 2
+            s += d.sst
+        ep = 0.0
+        for k, d in own.items():
+            mp = fit(total([*others, *(own[j] for j in own if j != k)]), alpha)
+            ep += _sse(d, mp)
+        s_own = sum(d.sst for d in own.values())
+        matched = []
+        for b, theirs in usable.items():
+            if b == a:
+                continue
+            keys = list(theirs)
+            for k in keys:  # leave day k out: the other days are the training pair
+                tr = [theirs[j] for j in keys if j != k]
+                mb = fit(total(tr), select_alpha(tr, alphas))
+                matched.append(_r2(sum(_sse(d, mb) for d in own.values()), s_own))
+        rows.append(
+            dict(
+                animal=a,
+                r2_within=lodo(own, alphas),
+                r2_cross_matched=float(np.mean(matched)) if matched else float("nan"),
+                r2_pooled_lodo=_r2(ep, s),
+                r2_loao=_r2(e, s),
+                r2_loao_offset=_r2(e_off, s),
+                alpha_pooled=alpha,
+                n_train_animals=len(others),
+            )
+        )
+    return pd.DataFrame(rows)
