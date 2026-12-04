@@ -792,3 +792,91 @@ def commonality(part: pd.DataFrame, a: str, b: str) -> pd.DataFrame:
     out = pd.DataFrame(rows)
     out.attrs["a"], out.attrs["b"] = a, b
     return out.rename(columns={"unique_a": f"unique_{a}", "unique_b": f"unique_{b}"})
+
+
+# ------------------------------------------------- two-group permutation tests --
+def _perm_stats(z: np.ndarray, idx: np.ndarray, statistic: str) -> np.ndarray:
+    """Statistic for every labelling: ``idx`` (n_perm, n_x) indexes group x in ``z``."""
+    n, nx = len(z), idx.shape[1]
+    mask = np.zeros((len(idx), n), bool)
+    mask[np.arange(len(idx))[:, None], idx] = True
+    zx = np.where(mask, z, 0.0)
+    zy = np.where(mask, 0.0, z)
+    mx, my = zx.sum(1) / nx, zy.sum(1) / (n - nx)
+    if statistic == "mean":
+        return mx - my
+    if statistic == "welch":
+        vx = (np.where(mask, (z - mx[:, None]) ** 2, 0.0)).sum(1) / (nx - 1)
+        vy = (np.where(mask, 0.0, (z - my[:, None]) ** 2)).sum(1) / (n - nx - 1)
+        return (mx - my) / np.sqrt(vx / nx + vy / (n - nx) + 1e-300)
+    raise ValueError(f"statistic must be 'mean' or 'welch', got {statistic!r}")
+
+
+def permutation_test(
+    x: np.ndarray,
+    y: np.ndarray,
+    alternative: str = "greater",
+    statistic: str = "mean",
+    shift: float = 0.0,
+) -> dict:
+    """Exact two-group permutation test over all C(n_x + n_y, n_x) labellings.
+
+    ``statistic``: 'mean' (difference in means) or 'welch' (studentised,
+    Welch t), which keeps closer to the nominal level when the groups have
+    unequal variances and sizes. ``alternative``: 'greater' (x > y), 'less'
+    or 'two-sided' (|statistic|). ``shift`` tests H0: mean(x) - mean(y) =
+    shift (x is shifted down by it), for confidence intervals by inversion.
+
+    Returns statistic, p-value (the observed labelling counts as one of the
+    labellings, so p >= 1 / n_perm), n_perm and the smallest attainable p.
+    """
+    from itertools import combinations
+
+    x = np.asarray(x, float) - shift
+    y = np.asarray(y, float)
+    if (statistic == "welch" and (len(x) < 2 or len(y) < 2)) or not (len(x) and len(y)):
+        raise ValueError("need >= 1 value per group (>= 2 for 'welch')")
+    z = np.concatenate([x, y])
+    idx = np.array(list(combinations(range(len(z)), len(x))))
+    s = _perm_stats(z, idx, statistic)
+    obs = float(_perm_stats(z, np.arange(len(x))[None], statistic)[0])
+    tol = 1e-12 * max(1.0, abs(obs))
+    if alternative == "greater":
+        p = float(np.mean(s >= obs - tol))
+    elif alternative == "less":
+        p = float(np.mean(s <= obs + tol))
+    elif alternative == "two-sided":
+        p = float(np.mean(np.abs(s) >= abs(obs) - tol))
+    else:
+        raise ValueError(f"unknown alternative {alternative!r}")
+    return dict(statistic=obs, p=p, n_perm=len(idx), p_min=1.0 / len(idx))
+
+
+def permutation_ci(
+    x: np.ndarray, y: np.ndarray, level: float = 0.95, statistic: str = "mean"
+) -> tuple[float, float]:
+    """Confidence interval for mean(x) - mean(y) by inverting the permutation test.
+
+    The interval holds the shifts d for which the two-sided test of
+    H0: mean(x) - mean(y) = d is not rejected at 1 - level, found by bisection
+    on each side of the observed difference. With few labellings the bounds
+    are conservative and can be wide or unbounded (returned as +-inf).
+    """
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    a = 1.0 - level
+    d0 = float(x.mean() - y.mean())
+    span = 10.0 * (np.ptp(np.concatenate([x, y])) + 1e-12)
+
+    def accept(d: float) -> bool:
+        return permutation_test(x, y, "two-sided", statistic, shift=d)["p"] > a
+
+    def edge(sign: float) -> float:
+        lo, hi = d0, d0 + sign * span
+        if accept(hi):
+            return sign * np.inf
+        for _ in range(60):
+            mid = 0.5 * (lo + hi)
+            lo, hi = (mid, hi) if accept(mid) else (lo, mid)
+        return 0.5 * (lo + hi)
+
+    return edge(-1.0), edge(1.0)

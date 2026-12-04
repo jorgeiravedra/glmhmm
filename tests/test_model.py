@@ -123,3 +123,19 @@ def test_fit_is_deterministic_given_seed(m2, small_ss):
     m = SwitchingGLM(K2).fit(small_ss)
     np.testing.assert_array_equal(m.W, m2.W)
     assert m.ll_ == m2.ll_
+
+
+def test_state_relabelling_leaves_hierarchical_predictions_unchanged(small_ss):
+    """Relabelling states is a symmetry: likelihood and predictions must not move.
+
+    Before 2026-12-04 ``_order_states`` left ``W_animal`` in the old order, so a
+    hier_tau model paired each state's animal weights with another state's noise
+    and transitions for animals seen in training.
+    """
+    m = SwitchingGLM(replace(K2, n_restarts=1, hier_tau=5.0, max_iter=30)).fit(small_ss)
+    ll0 = m.log_likelihood(small_ss)
+    fp0, ip0 = m.filtered_predict(small_ss), m.input_predict(small_ss)
+    m._permute(np.arange(m.K)[::-1])
+    assert np.isclose(m.log_likelihood(small_ss), ll0)
+    assert np.allclose(m.filtered_predict(small_ss), fp0)
+    assert np.allclose(m.input_predict(small_ss), ip0)

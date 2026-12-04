@@ -649,3 +649,56 @@ def test_entry_decomposition_heldout_and_additive() -> None:
     assert np.abs(eta.pred - eta.obs).max() < 0.05
     p = means.set_index("state")
     assert np.isclose(p.loc["p", "level"] - p.loc["a", "level"], -0.4, atol=0.01)
+
+
+def test_cross_animal_r2_separates_shared_specific_and_offset() -> None:
+    from experiments.context_rescaling.analysis import cross_animal_r2
+
+    def animals(rng, w_of, off_of, n=6, T=800, P=5):
+        out = {}
+        for a in range(n):
+            w, off = w_of(a), off_of(a)
+            days = {}
+            for d in range(3):
+                X = rng.normal(size=(T, P))
+                y = off + X @ w + 0.8 * rng.normal(size=T)
+                days[f"day{d}"] = _stats(X, y)
+            out[f"a{a}"] = days
+        return out
+
+    rng = np.random.default_rng(17)
+    w0 = rng.normal(size=5)
+    shared = cross_animal_r2(animals(rng, lambda a: w0, lambda a: 0.0))
+    ws = [rng.normal(size=5) for _ in range(6)]
+    specific = cross_animal_r2(animals(rng, lambda a: ws[a], lambda a: 0.0))
+    offs = cross_animal_r2(animals(rng, lambda a: w0, lambda a: 2.0 * a))
+    # shared filters: pooling costs nothing; equal data transfers as well as own days
+    assert (shared.r2_loao - shared.r2_within).abs().max() < 0.02
+    assert (shared.r2_cross_matched - shared.r2_within).abs().max() < 0.02
+    assert (specific.r2_within - specific.r2_cross_matched).min() > 0.3
+    # animal-specific filters: across-animal prediction collapses; own days rescue pooling
+    assert (specific.r2_within - specific.r2_loao).min() > 0.3
+    assert (specific.r2_pooled_lodo > specific.r2_loao).all()
+    # pure offsets: refitting the day offset recovers the within-animal fit
+    assert (offs.r2_within - offs.r2_loao).max() > 0.5
+    assert (offs.r2_loao_offset - offs.r2_within).abs().max() < 0.02
+
+
+def test_day_pair_r2_and_stability_summary() -> None:
+    from experiments.context_rescaling.analysis import day_pair_r2, stability_summary
+
+    rng = np.random.default_rng(41)
+    w = rng.normal(size=6)
+    # pre days drift a little day to day; post filters differ more
+    pre = {
+        d: _stats(*_phase_days(rng, w + 0.05 * d * rng.normal(size=6), k=1)["day1"])
+        for d in (1, 2, 3)
+    }
+    post = {d: _stats(*_phase_days(rng, 0.4 * w, k=1)["day1"]) for d in (1, 2, 3)}
+    pairs = day_pair_r2({"pre": pre, "post": post}, 1e-3)
+    assert len(pairs) == 6 * 5
+    s = stability_summary(pairs)
+    assert s["cross_deficit"] > 0.05
+    assert abs(s["drift_pre"]) < 0.05
+    only_pre = stability_summary(day_pair_r2({"pre": pre}, 1e-3))
+    assert np.isnan(only_pre["cross"]) and np.isfinite(only_pre["pre_gap2"])
