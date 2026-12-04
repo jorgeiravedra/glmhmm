@@ -47,6 +47,7 @@ max-complexity = 12
 
 [tool.ruff.lint.per-file-ignores]
 "hpc/**" = ["D", "T20"]
+"experiments/*/run_*.py" = ["D", "T20"]
 "tests/**" = ["D", "T20"]
 "benchmarks/**" = ["D", "T20"]
 

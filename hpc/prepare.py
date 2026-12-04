@@ -8,6 +8,12 @@ writes them to work/sessionsets/, and emits work/manifest.json listing every
 
     python hpc/prepare.py --config hpc/config.json
 
+Each SessionSet built writes a ledger row (glmhmm.ledger) with the raw
+inputs' SHA-256 as data_hash and the SessionSet's SHA-256 as output_hash.
+Every SessionSet in the manifest, built or reused, is hashed into the cache
+under work/hashes/ here, once, so the fit array tasks do not each re-read
+5-9 GB to hash it.
+
 Audit outputs land in results/ as CSV so they can be read without loading the
 pickles. Read them before trusting anything downstream -- in particular,
 delta_tail must be clearly positive and clearly beat delta_head, or the
@@ -54,6 +60,7 @@ def main() -> int:
         audit_effective_n,
         audit_lengths,
         build_sessionset,
+        ledger,
         parse_session,
         scaling_stability,
     )
@@ -133,6 +140,8 @@ def main() -> int:
 
     # -------------------------------------------------------- sessionsets --
     manifest, built = [], {}
+    raw_inputs = [root / cfg["data"][k] for k in ("full_data", "features", "labels")]
+    hash_cache = work / "hashes"
     for name, spec in cfg["variants"].items():
         out = work / "sessionsets" / f"{name}.pkl"
         if args.skip_existing and out.exists():
@@ -144,22 +153,53 @@ def main() -> int:
             restrict = spec.pop("restrict_to_label", None)
             dcfg = DesignConfig(**spec)
             print(f"\n[{name}] building (restrict_to_label={restrict})", flush=True)
-            ss = build_sessionset(
-                keys,
-                full_data,
-                features,
-                labels,
-                regions,
-                dcfg,
-                group_of_animal,
+            # config_hash covers everything that decides the design; the raw
+            # data are covered by data_hash.
+            design = dict(
+                design=spec,
                 restrict_to_label=restrict,
-                verbose=True,
+                regions=regions,
+                session_filter=cfg["session_filter"],
+                animals=cfg["animals"],
             )
+            with ledger.Run(
+                root,
+                "prepare",
+                params=dict(variant=name),
+                config=design,
+                data=raw_inputs,
+                output=out,
+                hash_output=True,
+                experiment=cfg.get("experiment"),
+            ) as run:
+                ss = build_sessionset(
+                    keys,
+                    full_data,
+                    features,
+                    labels,
+                    regions,
+                    dcfg,
+                    group_of_animal,
+                    restrict_to_label=restrict,
+                    verbose=True,
+                )
+                if ss is None:
+                    run.status, run.note = "skipped", "no sessions retained"
+                else:
+                    with open(out, "wb") as f:
+                        pickle.dump(ss, f, protocol=5)
+                    run.metrics.update(
+                        n_frames=int(ss.X.shape[0]),
+                        n_predictors=int(ss.X.shape[1]),
+                        n_sessions=int(ss.n_sessions),
+                        n_animals=int(ss.n_animals),
+                    )
             if ss is None:
                 print(f"[{name}] no sessions retained; skipping", file=sys.stderr, flush=True)
                 continue
-            with open(out, "wb") as f:
-                pickle.dump(ss, f, protocol=5)
+        t_h = time.time()
+        ss_hash = ledger.sha256_file(out, hash_cache)
+        print(f"[{name}] sha256 {ss_hash[:12]} ({time.time() - t_h:.0f}s)", flush=True)
 
         gb = ss.X.nbytes / 1e9
         print(

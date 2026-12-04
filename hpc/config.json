@@ -1,5 +1,6 @@
 {
  "project_root": "/scratch/gpfs/AFALKNER/jmig/glmhmm",
+ "experiment": "obs_aggression_photometry",
  "data": {
   "full_data": "data/multifiber.pickle",
   "features": "data/features.pickle",

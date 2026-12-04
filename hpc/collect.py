@@ -45,7 +45,7 @@ def main() -> int:  # noqa: C901
         cfg = json.load(f)
     root = Path(cfg["project_root"])
     sys.path.insert(0, str(root))
-    from glmhmm import FitConfig, shuffle_control, variance_partition
+    from glmhmm import FitConfig, ledger, shuffle_control, variance_partition
 
     fits_dir = root / "work" / "fits"
     res = root / "results"
@@ -139,11 +139,22 @@ def main() -> int:  # noqa: C901
                 seed=cfg["fit"]["seed"],
             )
 
+            ctrl = dict(
+                root=root,
+                data=[ssf],
+                seed=fc.seed,
+                experiment=cfg.get("experiment"),
+            )
             if an.get("variance_partition"):
                 t0 = time.time()
-                vp = variance_partition(
-                    ss, replace(fc, n_states=an["variance_partition_K"]), verbose=False
-                )
+                vfc = replace(fc, n_states=an["variance_partition_K"])
+                with ledger.Run(
+                    stage="collect_control",
+                    params=dict(kind="partition", variant=variant),
+                    config={k: v for k, v in vars(vfc).items() if k != "verbose"},
+                    **ctrl,
+                ):
+                    vp = variance_partition(ss, vfc, verbose=False)
                 vp.to_csv(res / f"variance_partition_{variant}.csv", index=False)
                 partitions[variant] = vp
                 print(f"[{variant}] partition done in {time.time() - t0:.0f}s", flush=True)
@@ -151,7 +162,17 @@ def main() -> int:  # noqa: C901
             if an.get("shuffle_control"):
                 for K in an["shuffle_K"]:
                     t0 = time.time()
-                    sh = shuffle_control(ss, replace(fc, n_states=K), n_shuffle=an["n_shuffle"])
+                    sfc = replace(fc, n_states=K)
+                    with ledger.Run(
+                        stage="collect_control",
+                        params=dict(kind="shuffle", variant=variant, K=K),
+                        config=dict(
+                            fit={k: v for k, v in vars(sfc).items() if k != "verbose"},
+                            n_shuffle=an["n_shuffle"],
+                        ),
+                        **ctrl,
+                    ):
+                        sh = shuffle_control(ss, sfc, n_shuffle=an["n_shuffle"])
                     sh["variant"] = variant
                     shuffles.setdefault(variant, []).append(sh)
                     print(f"[{variant}] shuffle K={K} in {time.time() - t0:.0f}s", flush=True)
@@ -174,6 +195,8 @@ def main() -> int:  # noqa: C901
     with open(res / "results.pkl", "wb") as f:
         pickle.dump(bundle, f, protocol=5)
     print(f"\nwrote {res / 'results.pkl'}", flush=True)
+    led = ledger.rebuild(root)
+    print(f"ledger: {len(led)} rows -> results/ledger.csv", flush=True)
     return 0
 
 

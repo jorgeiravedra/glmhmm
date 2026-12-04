@@ -86,6 +86,38 @@ set once per knocked-out feature group, `shuffle_control` refits it
 `n_shuffle` times per K. For a quick look at the merged LOAO table first, run
 `python hpc/collect.py --config hpc/config.json --skip-controls` interactively.
 
+## Run ledger
+
+Every run of `prepare.py` (per SessionSet built), `fit_one.py`,
+`analyses.py`, `knot_sweep.py` and the controls in `collect.py` writes one
+row to `results/ledger/rows/<run_id>.json`. This includes runs that fail,
+are skipped by the size guard, or are killed. A task skipped because its
+output already exists runs nothing and writes no row. Each row records:
+
+- the git commit, plus a dirty flag over `glmhmm/` and `hpc/`
+- the hash of the effective config, and the seed
+- the SHA-256 of the input data
+- the status and headline metrics
+- host and Slurm job id
+
+A `prepare` row's `output_hash` is the SessionSet's SHA-256, and equals the
+`data_hash` of every fit made from that SessionSet. Each fit or analysis
+pickle stores its row's `run_id`.
+
+```bash
+python hpc/ledger.py --config hpc/config.json   # rebuild results/ledger.csv + summary
+```
+
+The collect steps also rebuild `results/ledger.csv`. Rows still marked
+`running` after their Slurm job is gone were killed (time limit, OOM).
+`prepare.py` hashes every SessionSet into `work/hashes/` (about 0.5 GB/s,
+roughly 2 min for all variants), so array tasks find the hash cached instead
+of re-reading 5–9 GB each. When archiving `results/`, leave
+`results/ledger/` in place: it is the record of every run, including
+superseded ones.
+
+Fits made before the ledger existed (2026-11-19 and earlier) have no rows.
+
 ## Reading results
 
 ```python

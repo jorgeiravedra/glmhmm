@@ -1,0 +1,18 @@
+{
+ "project_root": "/scratch/gpfs/AFALKNER/jmig/glmhmm",
+ "experiment": "context_rescaling",
+ "data_root": "../mae_data",
+ "inputs": {
+  "traces": "traces/processed_signals_zscoredSignal_batchDate26June.mat",
+  "index": "traces/indexing_batchDate26June.mat",
+  "clusters": "clusters/24Aug00_00_dyads_filtered_clusters_v2026Aug_additions.mat",
+  "features_dir": "features"
+ },
+ "cohort": {
+  "gdx": ["m3752", "m3754", "L157", "L178", "L278", "R157"],
+  "sham": ["L2223", "L259", "R2226", "R223"],
+  "testosterone": ["m3915", "m3975"]
+ },
+ "output_dir": "work/context_rescaling/converted",
+ "convert": {"min_votes": 10, "max_excess": 5, "reference_channel": "gcamp"}
+}

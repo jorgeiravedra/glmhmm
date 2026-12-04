@@ -30,7 +30,9 @@ peranimal   per-animal fits plus pairwise weight similarity.
 pooling     pooled LOAO vs within-animal LOSO, on matched held-out data.
 
 Each task writes work/analyses/<task name>.pkl atomically and skips an
-existing output, so a partial array can be topped up by resubmitting.
+existing output, so a partial array can be topped up by resubmitting. Each
+task that runs writes a ledger row (glmhmm.ledger); --collect rebuilds
+results/ledger.csv.
 """
 
 from __future__ import annotations
@@ -333,6 +335,10 @@ def main() -> int:  # noqa: C901
         print(
             f"collected {len(bundle)}/{len(tasks)}" + (f", missing: {missing}" if missing else "")
         )
+        from glmhmm import ledger
+
+        led = ledger.rebuild(root)
+        print(f"ledger: {len(led)} rows -> results/ledger.csv")
         return 0
 
     tid = a.task_id
@@ -357,15 +363,31 @@ def main() -> int:  # noqa: C901
         return 0
 
     import glmhmm as G
+    from glmhmm import ledger
 
     print(f"task {tid}: {name}", flush=True)
-    t0 = time.time()
-    rec = run_task(t, cfg, root, G)
-    rec["wall_s"] = time.time() - t0
-    tmp = out.with_suffix(".pkl.tmp")
-    with open(tmp, "wb") as f:
-        pickle.dump(rec, f, protocol=5)
-    tmp.replace(out)
+    inputs = [root / "work" / "sessionsets" / f"{t['variant']}.pkl"]
+    if t["kind"] == "ceiling":
+        inputs.append(root / cfg["data"]["full_data"])
+    fit = {k: cfg["fit"][k] for k in ("ridge", "n_restarts", "max_iter", "tol", "seed")}
+    with ledger.Run(
+        root,
+        "analysis",
+        params=dict(name=name, task_id=tid, **t),
+        config=dict(task=t, fit=fit),
+        seed=cfg["fit"]["seed"],
+        data=inputs,
+        output=out,
+        experiment=cfg.get("experiment"),
+    ) as run:
+        t0 = time.time()
+        rec = run_task(t, cfg, root, G)
+        rec["run_id"] = run.run_id
+        rec["wall_s"] = time.time() - t0
+        tmp = out.with_suffix(".pkl.tmp")
+        with open(tmp, "wb") as f:
+            pickle.dump(rec, f, protocol=5)
+        tmp.replace(out)
     print(f"wrote {name} in {rec['wall_s']:.0f}s", flush=True)
     if isinstance(rec.get("result"), pd.DataFrame):
         print(rec["result"].round(4).to_string(index=False), flush=True)

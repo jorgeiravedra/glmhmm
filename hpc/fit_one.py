@@ -14,6 +14,10 @@ held-out animal, and those folds are what model selection rests on.
 Everything needed downstream is saved: model parameters, held-out metrics,
 feature names and groups, and the config that produced them. The SessionSet
 is not duplicated into each fit file -- it lives once in work/sessionsets/.
+
+Every run that gets past the skip-existing check writes a ledger row
+(glmhmm.ledger), including runs that fail or hit the size guard. The fit
+file carries the row's run_id.
 """
 
 from __future__ import annotations
@@ -29,22 +33,9 @@ from pathlib import Path
 import numpy as np
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--config", required=True, type=Path)
-    ap.add_argument("--task-id", type=int, default=int(os.environ.get("SLURM_ARRAY_TASK_ID", -1)))
-    ap.add_argument("--overwrite", action="store_true")
-    args = ap.parse_args()
-    if args.task_id < 0:
-        print("ERROR: no task id", file=sys.stderr)
-        return 2
-
-    with open(args.config) as f:
-        cfg = json.load(f)
-    root = Path(cfg["project_root"])
-    sys.path.insert(0, str(root))
-
-    from glmhmm import FitConfig, SessionSet, SwitchingGLM
+def fit_task(ss, fc, task: dict, variant: str, K: int, holdout: str, run) -> dict:
+    """One (variant, K, holdout) fit. Fills run.metrics / run.status for the ledger."""
+    from glmhmm import SwitchingGLM
     from glmhmm.evaluate import (
         _subset,
         state_behavior_correspondence,
@@ -53,48 +44,6 @@ def main() -> int:
         weight_table,
     )
 
-    with open(root / "work" / "manifest.json") as f:
-        manifest = json.load(f)
-    tasks = manifest["tasks"]
-    if args.task_id >= len(tasks):
-        print(f"ERROR: task {args.task_id} >= {len(tasks)}", file=sys.stderr)
-        return 2
-    task = tasks[args.task_id]
-    variant, K, holdout = task["variant"], task["K"], task["holdout"]
-
-    out = root / "work" / "fits" / f"{variant}_K{K}_{holdout}.pkl"
-    if out.exists() and not args.overwrite:
-        print(f"{out.name} exists; skipping (use --overwrite)")
-        return 0
-
-    print(f"task {args.task_id}: variant={variant} K={K} holdout={holdout}", flush=True)
-    print(
-        f"threads: OMP={os.environ.get('OMP_NUM_THREADS')} "
-        f"MKL={os.environ.get('MKL_NUM_THREADS')}",
-        flush=True,
-    )
-
-    with open(root / "work" / "sessionsets" / f"{variant}.pkl", "rb") as f:
-        ss: SessionSet = pickle.load(f)
-
-    fc = FitConfig(
-        n_states=K,
-        ridge=cfg["fit"]["ridge"],
-        n_restarts=cfg["fit"]["n_restarts"],
-        max_iter=cfg["fit"]["max_iter"],
-        tol=cfg["fit"]["tol"],
-        sticky=cfg["fit"]["sticky"],
-        seed=cfg["fit"]["seed"],
-        # Optional; absent means the FitConfig default.
-        # share_weights pools W across states -- a diagnostic that
-        # removes the encoding channel, never a production setting.
-        # hier_tau partially pools W across animals.
-        share_weights=bool(cfg["fit"].get("share_weights", False)),
-        hier_tau=cfg["fit"].get("hier_tau", None),
-        verbose=True,
-    )
-
-    t0 = time.time()
     rec = dict(
         variant=variant,
         K=K,
@@ -124,6 +73,11 @@ def main() -> int:
         rec["expected_dwell_s"] = m.expected_dwell_s(40.0)
         rec["stationary"] = m.stationary()
         rec["in_sample_ll_per_frame"] = float(m.ll_ / len(ss.X))
+        run.metrics.update(
+            in_sample_ll_per_frame=rec["in_sample_ll_per_frame"],
+            converged=bool(m.converged_),
+            n_frames=int(len(ss.X)),
+        )
     else:
         te_m = ss.animal == holdout
         tr, te = _subset(ss, ~te_m), _subset(ss, te_m)
@@ -131,6 +85,7 @@ def main() -> int:
         if len(tr.X) < max(10 * P, 500) or len(te.X) < max(2 * P, 200):
             rec["skipped"] = f"size guard: train={len(tr.X)} test={len(te.X)} P={P}"
             print("SKIPPED -- " + rec["skipped"], flush=True)
+            run.status, run.note = "skipped", rec["skipped"]
         else:
             m = SwitchingGLM(fc).fit(tr, verbose=True)
             ss_tot = ((te.Y - te.Y.mean(0)) ** 2).sum(0)
@@ -153,18 +108,99 @@ def main() -> int:
             rec["r2"] = rec["r2_pred"]  # back-compat for older readers
             rec["share_weights"] = bool(fc.share_weights)
             rec["converged"] = bool(m.converged_)
+            run.metrics.update(
+                ll_per_frame=rec["ll_per_frame"],
+                r2_input=rec["r2_input"],
+                converged=rec["converged"],
+                n_train=rec["n_train"],
+                n_test=rec["n_test"],
+            )
             print(
                 f"  ll/frame={rec['ll_per_frame']:+.4f}\n"
                 f"  r2_input={ {k: round(v, 4) for k, v in rec['r2_input'].items()} }\n"
                 f"  r2_pred ={ {k: round(v, 4) for k, v in rec['r2_pred'].items()} }",
                 flush=True,
             )
+    return rec
 
-    rec["wall_s"] = time.time() - t0
-    tmp = out.with_suffix(".pkl.tmp")
-    with open(tmp, "wb") as f:
-        pickle.dump(rec, f, protocol=5)
-    tmp.replace(out)  # atomic: a killed job never leaves a half file
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", required=True, type=Path)
+    ap.add_argument("--task-id", type=int, default=int(os.environ.get("SLURM_ARRAY_TASK_ID", -1)))
+    ap.add_argument("--overwrite", action="store_true")
+    args = ap.parse_args()
+    if args.task_id < 0:
+        print("ERROR: no task id", file=sys.stderr)
+        return 2
+
+    with open(args.config) as f:
+        cfg = json.load(f)
+    root = Path(cfg["project_root"])
+    sys.path.insert(0, str(root))
+
+    from glmhmm import FitConfig, ledger
+
+    with open(root / "work" / "manifest.json") as f:
+        manifest = json.load(f)
+    tasks = manifest["tasks"]
+    if args.task_id >= len(tasks):
+        print(f"ERROR: task {args.task_id} >= {len(tasks)}", file=sys.stderr)
+        return 2
+    task = tasks[args.task_id]
+    variant, K, holdout = task["variant"], task["K"], task["holdout"]
+
+    out = root / "work" / "fits" / f"{variant}_K{K}_{holdout}.pkl"
+    if out.exists() and not args.overwrite:
+        print(f"{out.name} exists; skipping (use --overwrite)")
+        return 0
+
+    print(f"task {args.task_id}: variant={variant} K={K} holdout={holdout}", flush=True)
+    print(
+        f"threads: OMP={os.environ.get('OMP_NUM_THREADS')} "
+        f"MKL={os.environ.get('MKL_NUM_THREADS')}",
+        flush=True,
+    )
+
+    ss_path = root / "work" / "sessionsets" / f"{variant}.pkl"
+    fc = FitConfig(
+        n_states=K,
+        ridge=cfg["fit"]["ridge"],
+        n_restarts=cfg["fit"]["n_restarts"],
+        max_iter=cfg["fit"]["max_iter"],
+        tol=cfg["fit"]["tol"],
+        sticky=cfg["fit"]["sticky"],
+        seed=cfg["fit"]["seed"],
+        # Optional; absent means the FitConfig default.
+        # share_weights pools W across states -- a diagnostic that
+        # removes the encoding channel, never a production setting.
+        # hier_tau partially pools W across animals.
+        share_weights=bool(cfg["fit"].get("share_weights", False)),
+        hier_tau=cfg["fit"].get("hier_tau", None),
+        verbose=True,
+    )
+
+    effective = {k: v for k, v in vars(fc).items() if k != "verbose"}
+    with ledger.Run(
+        root,
+        "fit",
+        params=dict(variant=variant, K=K, holdout=holdout, task_id=args.task_id),
+        config=effective,
+        seed=fc.seed,
+        data=[ss_path],
+        output=out,
+        experiment=cfg.get("experiment"),
+    ) as run:
+        t0 = time.time()
+        with open(ss_path, "rb") as f:
+            ss = pickle.load(f)
+        rec = fit_task(ss, fc, task, variant, K, holdout, run)
+        rec["run_id"] = run.run_id
+        rec["wall_s"] = time.time() - t0
+        tmp = out.with_suffix(".pkl.tmp")
+        with open(tmp, "wb") as f:
+            pickle.dump(rec, f, protocol=5)
+        tmp.replace(out)  # atomic: a killed job never leaves a half file
     print(f"wrote {out.name} in {rec['wall_s']:.0f}s", flush=True)
     return 0
 
