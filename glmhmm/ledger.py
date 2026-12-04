@@ -191,7 +191,9 @@ def sha256_file(path: str | Path, cache_dir: str | Path | None = None) -> str:
 
 
 # ---------------------------------------------------------------- git state --
-def git_state(root: str | Path, paths: Iterable[str] = ("glmhmm", "hpc")) -> dict[str, Any]:
+def git_state(
+    root: str | Path, paths: Iterable[str] = ("glmhmm", "hpc", "experiments")
+) -> dict[str, Any]:
     """Commit and dirty flag of the code that is running.
 
     Parameters
