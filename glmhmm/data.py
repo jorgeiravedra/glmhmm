@@ -276,21 +276,37 @@ def audit_effective_n(
 
 
 # ============================================================ design pieces ==
-def raised_cosine_basis(cfg: DesignConfig):
+def raised_cosine_centers(cfg: DesignConfig, inside: bool = False) -> tuple[np.ndarray, float]:
+    """Bump centres and spacing, in samples, of ``raised_cosine_basis`` (n_basis >= 2)."""
+    lo = int(round(cfg.lag_min_s * cfg.fs))
+    hi = int(round(cfg.lag_max_s * cfg.fs))
+    if inside:
+        step = (hi - lo) / (cfg.n_basis + 3)
+        return lo + 2 * step + step * np.arange(cfg.n_basis), float(step)
+    centers = np.linspace(lo, hi, cfg.n_basis)
+    return centers, float(centers[1] - centers[0])
+
+
+def raised_cosine_basis(cfg: DesignConfig, inside: bool = False):
     """Linearly spaced raised-cosine bumps, 50% overlap, unit-L2 columns.
 
     Unit-norming makes the ridge penalty comparable across basis functions.
     Returns (B, lags) with lags in SAMPLES; positive lag = feature precedes
     signal (neural response follows behavior).
+
+    By default the first and last centres sit on the window edges, so the
+    outer bumps (and any kernel) are cut off at a non-zero value there. With
+    ``inside=True`` the centres move inwards, spacing (hi - lo) / (n + 3), so
+    every bump reaches 0 at or before the window edges.
     """
     lo = int(round(cfg.lag_min_s * cfg.fs))
     hi = int(round(cfg.lag_max_s * cfg.fs))
     lags = np.arange(lo, hi + 1)
-    if cfg.n_basis == 1:
+    if cfg.n_basis == 1 and not inside:
         B = np.ones((lags.size, 1))
     else:
-        centers = np.linspace(lo, hi, cfg.n_basis)
-        width = 2.0 * (centers[1] - centers[0])
+        centers, step = raised_cosine_centers(cfg, inside)
+        width = 2.0 * step
         B = np.zeros((lags.size, cfg.n_basis))
         for j, c in enumerate(centers):
             d = (lags - c) / width
