@@ -610,10 +610,16 @@ class SwitchingGLM:
         Label switching is inherent to EM; without a canonical order, weight
         tables are not comparable across restarts, folds, or regions.
         """
-        o = np.argsort(-self.posterior_occupancy(ss))
+        self._permute(np.argsort(-self.posterior_occupancy(ss)))
+
+    def _permute(self, o: np.ndarray) -> None:
+        """Relabel states: new state j is old state o[j], in every state-indexed parameter."""
         self.W, self.b, self.S = self.W[o], self.b[o], self.S[o]
         self.A = self.A[np.ix_(o, o)]
         self.pi = self.pi[o]
+        for a in self.W_animal:
+            self.W_animal[a] = [self.W_animal[a][i] for i in o]
+            self.b_animal[a] = [self.b_animal[a][i] for i in o]
 
     # ------------------------------------------------------------ inference
     def posteriors(self, ss) -> np.ndarray:
