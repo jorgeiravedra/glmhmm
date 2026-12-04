@@ -408,3 +408,28 @@ def test_hier_share_weights_shares_slopes_across_states() -> None:
     for a in m.W_animal:
         assert np.allclose(m.W_animal[a][0], m.W_animal[a][1])
     assert np.allclose(m.W[0], m.W[1])
+
+
+def test_group_without_an_output_takes_pooled_noise_not_the_floor() -> None:
+    """An output absent from a whole noise group must not get the variance floor.
+
+    Otherwise a later (held-out) frame of that output in that group scores
+    ~ -r^2 / 2e-4 and dominates the likelihood.
+    """
+    rng = np.random.default_rng(31)
+    ss = _hier_data(rng, n_an=3, T=400)
+    ss.Y[ss.noise_group == "a1|pre", 1] = np.nan
+    m = SwitchingGLM(
+        FitConfig(
+            n_states=1,
+            n_restarts=1,
+            ridge=1.0,
+            hier_tau=2.0,
+            covariance="diag",
+            group_noise=True,
+            max_iter=20,
+        )
+    ).fit(ss)
+    v = np.diag(m.S_group["a1|pre"][0])
+    assert np.isclose(v[1], m.S[0][1, 1], rtol=1e-12)
+    assert v[1] > 10 * m.cfg.var_floor

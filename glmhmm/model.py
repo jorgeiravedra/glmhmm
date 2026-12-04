@@ -861,17 +861,32 @@ class SwitchingGLM:
                     Wg[k, d] = w
                     for a in animals:
                         Wa[a][k, d] = wa.get(a, w)
-                for a, cs in parts.items():
-                    for k, c in zip(ks, cs, strict=True):
-                        if c is not None:
-                            ba[a][k, d] = c[3] - c[2] @ wa[a]
-                for k in ks:  # group intercept (held-out animals): frame-weighted mean
-                    wts = np.array([n_ak[a][k] for a in parts])
-                    if wts.sum() > 0:
-                        bg[k, d] = wts @ np.array([ba[a][k, d] for a in parts]) / wts.sum()
+                self._hier_intercepts(ks, d, parts, wa, n_ak, ba, bg)
         self.W, self.b = Wg, bg
         self.W_animal = {a: [Wa[a][k] for k in range(K)] for a in animals}
         self.b_animal = {a: [ba[a][k] for k in range(K)] for a in animals}
+
+    @staticmethod
+    def _hier_intercepts(
+        ks: list[int], d: int, parts: dict, wa: dict, n_ak: dict, ba: dict, bg: np.ndarray
+    ) -> None:
+        """Fill animal and group intercepts of output d for states ``ks`` (in place).
+
+        Animal intercepts are profiled (y mean - x mean . w_a). The group
+        intercept, used for held-out animals, is their frame-weighted mean; an
+        animal without this output gets the group intercept.
+        """
+        for a, cs in parts.items():
+            for k, c in zip(ks, cs, strict=True):
+                if c is not None:
+                    ba[a][k, d] = c[3] - c[2] @ wa[a]
+        for k in ks:
+            wts = np.array([n_ak[a][k] for a in parts])
+            if wts.sum() > 0:
+                bg[k, d] = wts @ np.array([ba[a][k, d] for a in parts]) / wts.sum()
+            for a in ba:
+                if a not in parts:
+                    ba[a][k, d] = bg[k, d]
 
     def _hier_raw(
         self, ss: SessionSet, Y0: np.ndarray, gamma: np.ndarray, cells: list[tuple]
@@ -949,7 +964,12 @@ class SwitchingGLM:
             m = grp == g
             R0 = Rk[m] if M is None else np.where(M[m], Rk[m], 0.0)
             pres = np.ones((int(m.sum()), D)) if M is None else M[m]
-            v = (w[m] @ R0**2) / np.maximum(w[m] @ pres, 1.0)
+            den = w[m] @ pres
+            # An output with less than one frame of weight in this group (absent
+            # there, or the state barely visited) takes the pooled variance, not
+            # the floor: a floor variance makes any later frame of it explode.
+            pooled = np.diag(self.S[k]) - self.cfg.var_floor
+            v = np.where(den >= 1.0, (w[m] @ R0**2) / np.maximum(den, 1.0), pooled)
             self.S_group[g][k] = np.diag(v) + self.cfg.var_floor * np.eye(D)
 
     def _m_step_condition_weights(
