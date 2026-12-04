@@ -682,3 +682,23 @@ def test_cross_animal_r2_separates_shared_specific_and_offset() -> None:
     # pure offsets: refitting the day offset recovers the within-animal fit
     assert (offs.r2_within - offs.r2_loao).max() > 0.5
     assert (offs.r2_loao_offset - offs.r2_within).abs().max() < 0.02
+
+
+def test_day_pair_r2_and_stability_summary() -> None:
+    from experiments.context_rescaling.analysis import day_pair_r2, stability_summary
+
+    rng = np.random.default_rng(41)
+    w = rng.normal(size=6)
+    # pre days drift a little day to day; post filters differ more
+    pre = {
+        d: _stats(*_phase_days(rng, w + 0.05 * d * rng.normal(size=6), k=1)["day1"])
+        for d in (1, 2, 3)
+    }
+    post = {d: _stats(*_phase_days(rng, 0.4 * w, k=1)["day1"]) for d in (1, 2, 3)}
+    pairs = day_pair_r2({"pre": pre, "post": post}, 1e-3)
+    assert len(pairs) == 6 * 5
+    s = stability_summary(pairs)
+    assert s["cross_deficit"] > 0.05
+    assert abs(s["drift_pre"]) < 0.05
+    only_pre = stability_summary(day_pair_r2({"pre": pre}, 1e-3))
+    assert np.isnan(only_pre["cross"]) and np.isfinite(only_pre["pre_gap2"])

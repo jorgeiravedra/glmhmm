@@ -827,3 +827,55 @@ def cross_animal_r2(
             )
         )
     return pd.DataFrame(rows)
+
+
+def day_pair_r2(days: Mapping[str, Mapping], alpha: float) -> pd.DataFrame:
+    """One-day transfer: fit on a single day, score every other day (any phase).
+
+    ``days``: phase -> {day: Stats}. Each row is one ordered (source, target)
+    day pair with the target's R² around its own mean. Within one phase this
+    shows day-to-day drift (adjacent vs two days apart); across phases it is
+    the one-day analogue of the Q1 transfer. Descriptive (§1.32).
+    """
+    flat = [(ph, k, d) for ph, dd in days.items() for k, d in dd.items() if d.n > 0]
+    rows = []
+    for ph_s, k_s, d_s in flat:
+        m = fit(d_s, alpha)
+        for ph_t, k_t, d_t in flat:
+            if (ph_s, k_s) == (ph_t, k_t):
+                continue
+            rows.append(
+                dict(
+                    src_phase=ph_s,
+                    src_day=k_s,
+                    tgt_phase=ph_t,
+                    tgt_day=k_t,
+                    r2=_r2(_sse(d_t, m), d_t.sst),
+                )
+            )
+    return pd.DataFrame(rows)
+
+
+def stability_summary(pairs: pd.DataFrame) -> dict[str, float]:
+    """Mean one-day R² by pair type for one animal x population, and two contrasts.
+
+    ``drift_pre`` = adjacent-day minus two-days-apart pre R² (day-to-day decay
+    within the intact phase); ``cross_deficit`` = mean within-phase minus
+    mean cross-phase one-day R² (the one-day analogue of Q1).
+    """
+    same = pairs.src_phase == pairs.tgt_phase
+
+    def num(col: pd.Series) -> pd.Series:  # day keys are 1 or "day1"
+        return col.astype(str).str.extract(r"(\d+)")[0].astype(int)
+
+    gap = (num(pairs.tgt_day) - num(pairs.src_day)).abs()
+    out = {}
+    for ph in ("pre", "post"):
+        for g in (1, 2):
+            sel = same & (pairs.src_phase == ph) & (gap == g)
+            out[f"{ph}_gap{g}"] = float(pairs.r2[sel].mean()) if sel.any() else float("nan")
+    out["cross"] = float(pairs.r2[~same].mean()) if (~same).any() else float("nan")
+    out["drift_pre"] = out["pre_gap1"] - out["pre_gap2"]
+    within = float(pairs.r2[same].mean()) if same.any() else float("nan")
+    out["cross_deficit"] = within - out["cross"]
+    return out
