@@ -337,7 +337,7 @@ def main() -> int:
     r2 = gs[1].subgridspec(1, 3, width_ratios=[1.9, 0.62, 0.62], wspace=0.45)
     r3 = gs[2].subgridspec(1, 3, width_ratios=[1, 1.2, 1], wspace=0.55)
     r4 = gs[3].subgridspec(1, 4, width_ratios=[1.5, 1, 1, 1], wspace=0.6)
-    r5 = gs[4].subgridspec(1, 3, width_ratios=[1, 1, 2.2], wspace=0.6)
+    r5 = gs[4].subgridspec(1, 4, width_ratios=[1, 1, 1, 1], wspace=0.75)
 
     ax = fig.add_subplot(r1[0])
     panel_schematic(ax)
@@ -403,20 +403,17 @@ def main() -> int:
     ref_band(ax, rec, "crossday_gain", "gain", COL["gdx"], "sim. gain \u00d70.5")
     panel(ax, "M", -0.6, 1.2)
     ax = fig.add_subplot(r5[2])
-    ax.axis("off")
-    ax.text(
-        0.0,
-        0.95,
-        "Withheld (DECISIONS \u00a71.22)\n"
-        "Joint-fit Q2 (reshape log-likelihood) and Q4 (joint decay rate):\n"
-        "the shared-shape model's gain is unidentified under the declared\n"
-        "penalty (real-data gains 10\u2013900). Q2 also failed its recovery gate.\n"
-        "Panels follow after the estimator is corrected and recovery re-run.",
-        fontsize=5.5,
-        va="top",
-        color="0.3",
-        linespacing=1.4,
-    )
+    strip(ax, per_an, "Q2_reshape_ll", "Q2 reshape (mnat/frame)")
+    ref_band(ax, rec, "Q2_reshape_ll", "none", "0.6", "sim. none")
+    ref_band(ax, rec, "Q2_reshape_ll", "reshape", COL["gdx"], "sim. reshape")
+    ax.set_title("descriptive (\u00a71.26)", fontsize=5, color="0.4")
+    panel(ax, "N", -0.62, 1.2)
+    ax = fig.add_subplot(r5[3])
+    strip(ax, per_an, "Q4_joint_lambda", "Q4 joint \u03bb* (s$^{-1}$)")
+    ref_band(ax, rec, "Q4_joint_lambda", "gain", "#E69F00", "sim. gain \u00d70.5 (none: 0)")
+    ref_band(ax, rec, "Q4_joint_lambda", "transient", COL["gdx"], "sim. transient")
+    ax.set_title("descriptive (\u00a71.26)", fontsize=5, color="0.4")
+    panel(ax, "O", -0.62, 1.2)
 
     fig.text(
         0.99,
