@@ -259,3 +259,102 @@ def test_r1_gate_selects_against_shift_null_and_flags_missing() -> None:
     assert not g.loc["r1:1", "selected"]
     assert g.loc["r1:2", "selected"] is None
     assert g.loc["r1:0", "e2_alone_picks_K_gt_1"]
+
+
+def test_independent_phases_destroy_cross_correlation_and_default_is_unchanged() -> None:
+    rng = np.random.default_rng(11)
+    T = 20000
+    common = np.convolve(rng.normal(size=T), np.ones(40) / 40, mode="same")
+    R = np.column_stack([common + 0.05 * rng.normal(size=T), common + 0.05 * rng.normal(size=T)])
+    # default path: identical to the pre-§1.34 implementation (one phase vector)
+    F = np.fft.rfft(R, axis=0)
+    ph = np.random.default_rng(0).uniform(0.0, 2 * np.pi, size=F.shape[0])
+    ph[0] = ph[-1] = 0.0
+    old = np.fft.irfft(F * np.exp(1j * ph)[:, None], n=T, axis=0)
+    assert np.array_equal(lt.phase_randomise(R, np.random.default_rng(0)), old)
+    S = lt.phase_randomise(R, np.random.default_rng(1), independent=True)
+    for j in range(2):
+        assert np.allclose(np.abs(np.fft.rfft(S[:, j])), np.abs(np.fft.rfft(R[:, j])))
+    assert np.corrcoef(R.T)[0, 1] > 0.5
+    assert abs(np.corrcoef(S.T)[0, 1]) < 0.2
+
+
+def test_full_cov_heldout_ll_matches_diag_reference_and_uses_correlation() -> None:
+    rng = np.random.default_rng(12)
+    sess = _sessions(rng, T=2000)
+    for sa in sess:  # add a shared noise factor across the 3 outputs
+        sa.Y += 0.8 * rng.normal(size=(len(sa.Y), 1))
+    ss, meta = lt.stack_sessions(sess, ["f0", "f1", "f2", "c"], ["k"] * 4, fs=40.0)
+    tr, te = lt.subset(ss, meta.query("day != 1").seq), lt.subset(ss, meta.query("day == 1").seq)
+    Wg, per, var, pooled = lt.k1_gls(lt.session_moments(tr), 10.0, 10.0)
+    ref_ll, ref_n = lt.k1_heldout_ll(lt.session_moments(te), Wg, per, var, pooled)
+    cov, cov_p = lt.residual_cov(tr, per, Wg)
+    for g, v in var.items():  # diag of the residual covariance = the GLS noise variance
+        assert np.allclose(np.diag(cov[g]), v, rtol=1e-8)
+    d = lt.gaussian_heldout_ll(te, per, Wg, cov, cov_p, full=False)
+    f = lt.gaussian_heldout_ll(te, per, Wg, cov, cov_p, full=True)
+    dl, dn = sum(v for v, _ in d.values()), sum(c for _, c in d.values())
+    fl = sum(v for v, _ in f.values())
+    assert dn == ref_n and np.isclose(dl, ref_ll, rtol=1e-8)
+    assert fl / dn > dl / dn + 0.1  # the shared factor is captured only by full covariance
+
+
+def test_r2_simulation_and_recovery() -> None:
+    from experiments.context_rescaling import run_latent_fit as rf
+
+    rng = np.random.default_rng(13)
+    ss, meta = lt.stack_sessions(
+        _sessions(rng, T=2000), ["f0", "f1", "f2", "c"], ["k"] * 4, fs=40.0
+    )
+    D, P = ss.Y.shape[1], ss.X.shape[1]
+    A = {c: np.array([[0.98, 0.02], [0.02, 0.98]]) for c in ("pre", "post")}
+    pi = {c: np.array([0.5, 0.5]) for c in ("pre", "post")}
+    z0 = lt.simulate_states(ss, A, pi, rng)
+    Wg = rng.normal(size=(2, D, P))
+    Wa = {a: Wg + 0.2 * rng.normal(size=(2, D, P)) for a in np.unique(ss.animal)}
+    ba = {a: np.zeros((2, D)) for a in np.unique(ss.animal)}
+    ss.Y = lt.simulate_signals(ss, z0, Wa, ba, 0.5 * rng.normal(size=ss.Y.shape))
+    pre = lt.subset(ss, meta.query("phase == 'pre'").seq)
+    cfg = FitConfig(
+        n_states=2,
+        n_restarts=1,
+        ridge=1.0,
+        hier_tau=10.0,
+        covariance="diag",
+        group_noise=True,
+        condition_transitions=True,
+        max_iter=40,
+        seed=1,
+    )
+    truth = dict(model=SwitchingGLM(cfg).fit(pre).to_dict(), cfg=cfg)
+    nan0 = ~np.isfinite(ss.Y)
+    z = rf.simulate_r2(ss, truth, seed=3)
+    assert np.array_equal(~np.isfinite(ss.Y), nan0)
+    assert 0.3 < z.mean() < 0.7
+    for c in ("pre", "post"):  # pre transitions in both phases
+        m = ss.condition == c
+        same = (ss.seq_id[1:] == ss.seq_id[:-1]) & m[1:]
+        stay = ((z[:-1] == 0) & (z[1:] == 0) & same).sum() / ((z[:-1] == 0) & same).sum()
+        assert abs(stay - truth["model"]["A_cond"]["pre"][0, 0]) < 0.02
+    m = rf.SwitchingGLM.from_dict(truth["model"], cfg)
+    te = meta.query("day == 1").seq
+    rec = rf.r2_recovery(m, lt.subset(rf.as_pre(ss), te), z[np.isin(ss.seq_id, te)], truth)
+    assert np.isclose(rec["filter_corr"], 1.0) and np.isclose(rec["diff_corr"], 1.0)
+    assert rec["state_acc"] > 0.95  # strong planted states are decodable by the truth model
+
+
+def test_k1_heldout_ll_uses_pooled_variance_for_an_output_unseen_in_the_group() -> None:
+    rng = np.random.default_rng(14)
+    sess = _sessions(rng, T=800)
+    for sa in sess:  # a1 lacks output 0 on days 2-3 (training), has it on day 1 (test)
+        if sa.animal == "a1" and sa.day != 1:
+            sa.Y[:, 0] = np.nan
+    ss, meta = lt.stack_sessions(sess, ["f0", "f1", "f2", "c"], ["k"] * 4, fs=40.0)
+    tr, te = lt.subset(ss, meta.query("day != 1").seq), lt.subset(ss, meta.query("day == 1").seq)
+    Wg, per, var, pooled = lt.k1_gls(lt.session_moments(tr), 10.0, 10.0)
+    assert var["a1|pre"][0] == 0.0
+    ll, _ = lt.k1_heldout_ll(lt.session_moments(te), Wg, per, var, pooled)
+    assert np.isfinite(ll)
+    cov, cov_p = lt.residual_cov(tr, per, Wg)
+    d = lt.gaussian_heldout_ll(te, per, Wg, cov, cov_p, full=False)
+    assert np.isclose(sum(v for v, _ in d.values()), ll, rtol=1e-8)

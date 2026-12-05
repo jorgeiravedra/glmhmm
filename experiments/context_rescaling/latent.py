@@ -288,12 +288,16 @@ def select_penalties(
 
 
 # -------------------------------------------------------------- simulation --
-def phase_randomise(R: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """Multivariate phase-randomised surrogate of one session's residuals (R1-R3).
+def phase_randomise(
+    R: np.ndarray, rng: np.random.Generator, independent: bool = False
+) -> np.ndarray:
+    """Phase-randomised surrogate of one session's residuals (R1-R3).
 
-    Every column keeps its power spectrum, and all columns get the SAME random
-    phase shifts, so cross-spectra (cross-population correlation at every lag)
-    are kept too. All-NaN columns stay NaN.
+    Every column keeps its power spectrum. By default all columns get the SAME
+    random phase shifts, so cross-spectra (cross-population correlation at
+    every lag) are kept too. ``independent=True`` draws phases per column,
+    which destroys cross-population correlation (§1.34 control). Columns
+    with any NaN come back all-NaN.
     """
     T = len(R)
     out = np.full(R.shape, np.nan)
@@ -301,11 +305,12 @@ def phase_randomise(R: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     if not fin.any():
         return out
     F = np.fft.rfft(R[:, fin], axis=0)
-    ph = rng.uniform(0.0, 2 * np.pi, size=F.shape[0])
+    shape = F.shape if independent else (F.shape[0], 1)
+    ph = rng.uniform(0.0, 2 * np.pi, size=shape)
     ph[0] = 0.0
     if T % 2 == 0:
         ph[-1] = 0.0  # Nyquist bin must stay real
-    out[:, fin] = np.fft.irfft(F * np.exp(1j * ph)[:, None], n=T, axis=0)
+    out[:, fin] = np.fft.irfft(F * np.exp(1j * ph), n=T, axis=0)
     return out
 
 
@@ -394,6 +399,9 @@ def k1_heldout_ll(
         else:  # held-out animal: group slopes and the mean of the animal intercepts
             W, b = Wg, np.mean([v[1] for v in per.values()], axis=0)
         v = var.get(m.group, pooled)
+        # an output absent from all of the group's training sessions has
+        # variance 0 there: use the pooled variance (as the core model does, §1.31)
+        v = np.where(v > 0, v, pooled)
         sse = _sse_vec(m, W, b)
         lp = -0.5 * (m.n * np.log(2 * np.pi * v) + sse / v)
         ll += float(lp[m.present].sum())
@@ -452,4 +460,71 @@ def c2_moments(ss: SessionSet, fs: float) -> list[list[Moments]]:
                     g,
                 )
             )
+    return out
+
+
+# ------------------------------------------- full residual covariance (§1.34) --
+def _weights_of(per: dict, Wg: np.ndarray, animal: str) -> tuple[np.ndarray, np.ndarray]:
+    """(W, b) of an animal; group slopes and mean intercept for an unseen one."""
+    if animal in per:
+        return per[animal]
+    return Wg, np.mean([v[1] for v in per.values()], axis=0)
+
+
+def residual_cov(ss: SessionSet, per: dict, Wg: np.ndarray) -> tuple[dict, np.ndarray]:
+    """Residual covariance per noise group, from pairwise-present frames.
+
+    Returns ({group: (D, D) covariance}, pooled (D, D)). Entries with no
+    frame where both outputs are present are NaN. Residuals are taken about
+    the K = 1 prediction (drift-residualised Y has session mean ~0, so no
+    further centring).
+    """
+    D = ss.Y.shape[1]
+    S: dict = {}
+    N: dict = {}
+    for idx, X, Y in ss.sequences():
+        a, g = ss.animal[idx[0]], str(ss.noise_group[idx[0]])
+        W, b = _weights_of(per, Wg, a)
+        R = Y - X @ W.T - b
+        ok = np.isfinite(R)
+        R0 = np.where(ok, R, 0.0)
+        S[g] = S.get(g, np.zeros((D, D))) + R0.T @ R0
+        N[g] = N.get(g, np.zeros((D, D))) + ok.T.astype(float) @ ok.astype(float)
+    cov = {g: np.where(N[g] > 0, S[g] / np.maximum(N[g], 1.0), np.nan) for g in S}
+    St, Nt = sum(S.values()), sum(N.values())
+    return cov, np.where(Nt > 0, St / np.maximum(Nt, 1.0), np.nan)
+
+
+def gaussian_heldout_ll(
+    ss: SessionSet, per: dict, Wg: np.ndarray, cov: dict, pooled: np.ndarray, full: bool
+) -> dict:
+    """Held-out K = 1 log-likelihood per noise group with full or diagonal covariance.
+
+    Absent outputs are marginalised (the present block of the covariance is
+    used). The group's covariance is used where it is defined; entries for
+    outputs the group never had in training come from the pooled one.
+    Returns {group: (Σ ll, Σ present frame-outputs)}.
+    """
+    out: dict = {}
+    for idx, X, Y in ss.sequences():
+        a, g = ss.animal[idx[0]], str(ss.noise_group[idx[0]])
+        W, b = _weights_of(per, Wg, a)
+        p = np.isfinite(Y).all(axis=0)
+        if not p.any():
+            continue
+        Cp = pooled[np.ix_(p, p)]
+        C = cov.get(g, pooled)[np.ix_(p, p)]
+        C = np.where(np.isfinite(C), C, Cp)  # outputs unseen in the group: pooled entries
+        if not full:
+            C = np.diag(np.diag(C))
+        R = (Y - X @ W.T - b)[:, p]
+        try:
+            L = np.linalg.cholesky(C)
+        except np.linalg.LinAlgError:  # entrywise fill broke positive definiteness
+            L = np.linalg.cholesky(Cp if full else np.diag(np.diag(Cp)))
+        Z = np.linalg.solve(L, R.T)
+        n, d = R.shape
+        ll = -0.5 * (n * d * np.log(2 * np.pi) + 2 * n * np.log(np.diag(L)).sum() + (Z**2).sum())
+        v, c = out.get(g, (0.0, 0.0))
+        out[g] = (v + float(ll), c + float(n * d))
     return out

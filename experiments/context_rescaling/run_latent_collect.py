@@ -1,8 +1,13 @@
 #!/usr/bin/env python
-"""Collect latent-state task outputs and score the R1 gate (DECISIONS §1.31).
+"""Collect latent-state task outputs and score the R1 / R2 gates (DECISIONS §1.31, §1.34).
 
     python experiments/context_rescaling/run_latent_collect.py \
-        --config experiments/context_rescaling/config.json --set r1
+        --config experiments/context_rescaling/config.json --set r1|r1u|r2|real
+
+The gate table is the same for every simulation set: "selected" = C1 at
+K = 2 or 3 beyond the seed's max shifted C1(K = 2). R1 passes if selected in
+<= 1 of 10 seeds, R2 if selected in >= 8 of 10. R2 also reports state
+accuracy and filter recovery of the best K = 2 free restart.
 
 Reads results/context_rescaling/latent_fits/*.json, keeps the best restart
 (highest training LL) per configuration, and writes
@@ -44,6 +49,8 @@ def load_runs(paths: list[Path]) -> pd.DataFrame:
             sim=a.get("sim") or "",
             train_ll=tr,
         )
+        for key, v in r.get("r2", {}).items():
+            row[f"r2_{key}"] = v
         for key in ("e2", "e3", "c2"):
             if key in r:
                 n = sum(u["n"] for u in r[key])
@@ -86,8 +93,11 @@ def r1_gate(best: pd.DataFrame) -> pd.DataFrame:
         ]
         thr = np.nanmax(null) if null else np.nan
         k1 = e2(real, 1, "free")
+        rec = real[(real.K == 2) & (real.variant == "free")]
+        extra = {c: float(rec[c].iloc[0]) for c in rec.columns if c.startswith("r2_") and len(rec)}
         rows.append(
-            dict(
+            extra
+            | dict(
                 sim=sim,
                 e2_K1=k1,
                 c2_K1=_k1_value(real, "c2_per_frame"),
@@ -120,18 +130,22 @@ def main() -> int:
         root,
         "cr_latent_collect",
         params={"set": a.set},
-        config={"gate": "C1 > max shifted C1, <= 1 of 10 seeds"},
+        config={
+            "gate": "selected = C1(K=2|3) > max shifted C1(K=2)",
+            "pass": {"r1": "selected <= 1 of 10", "r2": "selected >= 8 of 10"}.get(a.set, ""),
+        },
         output=res / f"latent_{a.set}_gate.csv",
         experiment=cfg["experiment"],
         hash_cache=root / "work" / "hashes",
     ) as run:
         paths = sorted((res / "latent_fits").glob("*.json"))
         runs = load_runs(paths)
-        keep = runs.sim.str.startswith("r1") if a.set == "r1" else runs.sim == ""
+        kind = runs.sim.str.split(":").str[0]
+        keep = kind == a.set if a.set != "real" else runs.sim == ""
         runs = runs[keep]
         best = best_restarts(runs)
         best.to_csv(res / f"latent_{a.set}_runs.csv", index=False)
-        if a.set == "r1":
+        if a.set != "real":
             gate = r1_gate(best)
             gate.to_csv(res / f"latent_{a.set}_gate.csv", index=False)
             print(gate.round(4).to_string(index=False))
