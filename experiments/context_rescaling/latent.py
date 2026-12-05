@@ -314,6 +314,42 @@ def phase_randomise(
     return out
 
 
+def correlation_scaled_noise(R: np.ndarray, rng: np.random.Generator, w: float) -> np.ndarray:
+    """Surrogate of ``R`` whose cross-population covariance is scaled by ``w`` (R4).
+
+    sqrt(w) * multivariate surrogate + sqrt(1 - w) * independent surrogate.
+    The two have independent random phases, so in expectation every column
+    keeps its spectrum and every cross-covariance is multiplied by ``w``.
+    Both surrogates are always drawn (multivariate first), so ``w = 1``
+    consumes the same random numbers as ``w < 1`` and equals the plain
+    multivariate surrogate: plant and null twin stay paired.
+    """
+    nm = phase_randomise(R, rng)
+    ni = phase_randomise(R, rng, independent=True)
+    return np.sqrt(w) * nm + np.sqrt(1.0 - w) * ni
+
+
+def drift_residualise_y(ss: SessionSet, fs: float, knot_s: float = DRIFT_KNOT_S) -> None:
+    """In place: each session's Y projected off its drift design, as ``stack_sessions`` does."""
+    for idx, _, Y in ss.sequences():
+        ss.Y[idx] = residualise(Y, drift_design(idx.size, fs, knot_s))
+
+
+def two_state_transitions(A: np.ndarray, k: int, occ: float) -> np.ndarray:
+    """2-state transition matrix with stationary occupancy ``occ`` of state ``k`` (R3).
+
+    Keeps A's relaxation rate r = A[k, o] + A[o, k] (o the other state) and
+    sets A[o, k] = occ * r, A[k, o] = (1 - occ) * r.
+    """
+    A = np.asarray(A, dtype=float)
+    o = 1 - k
+    r = A[k, o] + A[o, k]
+    out = np.empty((2, 2))
+    out[o, k], out[k, o] = occ * r, (1.0 - occ) * r
+    out[k, k], out[o, o] = 1.0 - out[k, o], 1.0 - out[o, k]
+    return out
+
+
 def simulate_states(ss: SessionSet, A: dict, pi: dict, rng: np.random.Generator) -> np.ndarray:
     """Markov state path per sequence, using the transitions of its condition."""
     z = np.zeros(len(ss.X), int)

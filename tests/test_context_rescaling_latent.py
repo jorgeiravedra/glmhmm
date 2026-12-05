@@ -358,3 +358,171 @@ def test_k1_heldout_ll_uses_pooled_variance_for_an_output_unseen_in_the_group() 
     cov, cov_p = lt.residual_cov(tr, per, Wg)
     d = lt.gaussian_heldout_ll(te, per, Wg, cov, cov_p, full=False)
     assert np.isclose(sum(v for v, _ in d.values()), ll, rtol=1e-8)
+
+
+# ------------------------------------------------------------- R3 / R4 (§1.37) --
+def test_correlation_scaled_noise_scales_cross_covariance_and_pairs_with_w1() -> None:
+    rng = np.random.default_rng(21)
+    T = 40000
+    common = np.convolve(rng.normal(size=T), np.ones(40) / 40, mode="same")
+    R = np.column_stack([common + 0.1 * rng.normal(size=T) for _ in range(3)])
+    C0 = np.cov(R.T)
+    # w = 1 is the plain multivariate surrogate (same random numbers drawn first)
+    one = lt.correlation_scaled_noise(R, np.random.default_rng(5), 1.0)
+    assert np.allclose(one, lt.phase_randomise(R, np.random.default_rng(5)))
+    covs = [
+        np.cov(lt.correlation_scaled_noise(R, np.random.default_rng(s), 0.5).T) for s in range(8)
+    ]
+    C = np.mean(covs, axis=0)
+    off = ~np.eye(3, dtype=bool)
+    assert np.allclose(C[off] / C0[off], 0.5, atol=0.1)
+    assert np.allclose(np.diag(C) / np.diag(C0), 1.0, atol=0.1)
+
+
+def test_two_state_transitions_hit_occupancy_and_keep_relaxation() -> None:
+    A = np.array([[0.99, 0.01], [0.02, 0.98]])
+    for k, occ in ((1, 0.3), (1, 0.6), (0, 0.8)):
+        B = lt.two_state_transitions(A, k, occ)
+        assert np.allclose(B.sum(1), 1.0)
+        w, V = np.linalg.eig(B.T)
+        v = np.real(V[:, np.argmin(np.abs(w - 1))])
+        assert np.isclose(v[k] / v.sum(), occ)
+        assert np.isclose(B[0, 1] + B[1, 0], 0.03)
+
+
+def test_drift_residualise_y_zeroes_session_means_and_keeps_nan() -> None:
+    rng = np.random.default_rng(22)
+    ss, _ = lt.stack_sessions(_sessions(rng, T=1500), ["f0", "f1", "f2", "c"], ["k"] * 4, fs=40.0)
+    ss.Y = ss.Y + 3.0
+    nan0 = ~np.isfinite(ss.Y)
+    lt.drift_residualise_y(ss, 40.0)
+    assert np.array_equal(~np.isfinite(ss.Y), nan0)
+    for _, _, Y in ss.sequences():
+        fin = np.isfinite(Y).all(0)
+        assert np.allclose(Y[:, fin].mean(0), 0.0, atol=1e-8)
+
+
+def _truth_and_stack(seed: int):
+    rng = np.random.default_rng(seed)
+    ss, meta = lt.stack_sessions(
+        _sessions(rng, T=3000), ["f0", "f1", "f2", "c"], ["k"] * 4, fs=40.0
+    )
+    D, P = ss.Y.shape[1], ss.X.shape[1]
+    A = {c: np.array([[0.98, 0.02], [0.04, 0.96]]) for c in ("pre", "post")}
+    pi = {c: np.array([2 / 3, 1 / 3]) for c in ("pre", "post")}
+    z0 = lt.simulate_states(ss, A, pi, rng)
+    Wa = {a: rng.normal(size=(2, D, P)) for a in np.unique(ss.animal)}
+    ba = {a: np.array([np.zeros(D), np.full(D, 1.5)]) for a in np.unique(ss.animal)}
+    ss.Y = lt.simulate_signals(ss, z0, Wa, ba, 0.5 * rng.normal(size=ss.Y.shape))
+    cfg = FitConfig(
+        n_states=2,
+        n_restarts=1,
+        ridge=1.0,
+        hier_tau=10.0,
+        covariance="diag",
+        group_noise=True,
+        condition_transitions=True,
+        max_iter=40,
+        seed=1,
+    )
+    pre = lt.subset(ss, meta.query("phase == 'pre'").seq)
+    return ss, meta, dict(model=SwitchingGLM(cfg).fit(pre).to_dict(), cfg=cfg)
+
+
+def test_r3_plants_occupancy_shift_paired_with_twin_and_fit_recovers_it() -> None:
+    import dataclasses
+
+    from experiments.context_rescaling import run_latent_fit as rf
+
+    ss, meta, truth = _truth_and_stack(23)
+    a, b = dataclasses.replace(ss, Y=ss.Y.copy()), dataclasses.replace(ss, Y=ss.Y.copy())
+    za, k = rf.simulate_r3(a, truth, seed=4, post_occ=0.6, fs=40.0)
+    zb, kb = rf.simulate_r3(b, truth, seed=4, post_occ=0.3, fs=40.0)
+    assert (
+        k
+        == kb
+        == int(np.argmin(SwitchingGLM.from_dict(truth["model"], truth["cfg"]).stationary("pre")))
+    )
+    pre, post = ss.condition == "pre", ss.condition == "post"
+    # twin: identical pre path and pre signals; only post occupancy differs
+    assert np.array_equal(za[pre], zb[pre])
+    assert np.allclose(a.Y[pre], b.Y[pre], equal_nan=True)
+    assert abs(np.mean(za[pre] == k) - 0.3) < 0.08
+    assert abs(np.mean(za[post] == k) - 0.6) < 0.08
+    assert abs(np.mean(zb[post] == k) - 0.3) < 0.08
+    assert np.array_equal(~np.isfinite(a.Y), ~np.isfinite(ss.Y))
+    for _, _, Y in a.sequences():  # drift-residualised like the real data
+        fin = np.isfinite(Y).all(0)
+        assert np.allclose(Y[:, fin].mean(0), 0.0, atol=1e-8)
+    # occupancy readout: the truth with the planted transitions gives dpi = +0.3
+    # exactly, under either labelling of the fitted states
+    te = meta.query("day == 1").seq.to_numpy()
+    test, zte = lt.subset(a, te), za[np.isin(a.seq_id, te)]
+    m = SwitchingGLM.from_dict(truth["model"], truth["cfg"])
+    A0 = m.A_cond["pre"]
+    m.A_cond = {c: lt.two_state_transitions(A0, k, o) for c, o in (("pre", 0.3), ("post", 0.6))}
+    m.pi_cond = {c: m.stationary(c) for c in m.A_cond}
+    m.S_group |= {g.replace("|pre", "|post"): v for g, v in m.S_group.items()}
+    occ = rf.r3_occupancy(m, test, zte, k)
+    assert np.isclose(occ["dpi"], 0.3) and occ["state_acc"] > 0.9
+    sw = SwitchingGLM.from_dict(m.to_dict(), truth["cfg"])
+    sw._permute(np.array([1, 0]))
+    occ_sw = rf.r3_occupancy(sw, test, zte, k)
+    assert np.isclose(occ_sw["dpi"], 0.3) and np.isclose(occ_sw["state_acc"], occ["state_acc"])
+    assert occ["true_occ_post"] > occ["true_occ_pre"]
+
+
+def test_r4_scales_post_correlation_only_and_pairs_with_twin() -> None:
+    import dataclasses
+
+    from experiments.context_rescaling import run_latent_fit as rf
+
+    rng = np.random.default_rng(24)
+    sess = _sessions(rng, T=4000)
+    for sa in sess:  # a shared slow noise factor across outputs
+        f = np.convolve(rng.normal(size=len(sa.Y)), np.ones(20) / 20**0.5, mode="same")
+        sa.Y += f[:, None]
+    ss, _ = lt.stack_sessions(sess, ["f0", "f1", "f2", "c"], ["k"] * 4, fs=40.0)
+    a, b = dataclasses.replace(ss, Y=ss.Y.copy()), dataclasses.replace(ss, Y=ss.Y.copy())
+    rf.simulate_r4(a, 7, 10.0, 10.0, 0.5, 40.0)
+    rf.simulate_r4(b, 7, 10.0, 10.0, 1.0, 40.0)
+    pre, post = ss.condition == "pre", ss.condition == "post"
+    assert np.allclose(a.Y[pre], b.Y[pre], equal_nan=True)
+    _, per, _, _ = lt.k1_gls(lt.session_moments(ss), 10.0, 10.0)
+
+    def offdiag_cov(s, rows):
+        E = []
+        for idx, X, Y in s.sequences():
+            if rows[idx[0]] and np.isfinite(Y).all():
+                W, bb = per[s.animal[idx[0]]]
+                E.append(Y - X @ W.T - bb)
+        C = np.cov(np.vstack(E).T)
+        return C[~np.eye(len(C), dtype=bool)].mean(), np.diag(C).mean()
+
+    (ca, va), (cb, vb) = offdiag_cov(a, post), offdiag_cov(b, post)
+    assert 0.35 < ca / cb < 0.65
+    assert abs(va / vb - 1.0) < 0.1
+
+
+def test_occupancy_gate_counts_against_twin_max() -> None:
+    import pandas as pd
+
+    from experiments.context_rescaling.run_latent_collect import occupancy_gate
+
+    rows = []
+    for s in range(10):
+        rows.append(dict(kind="r3n", seed=s, r3_dpi=0.01 * s, mb_ma_K2=0.001 * s, mb_ma_K1=0.0))
+        rows.append(
+            dict(
+                kind="r3",
+                seed=s,
+                r3_dpi=0.2 if s < 9 else 0.05,
+                mb_ma_K2=0.002 if s < 8 else 0.02,
+                mb_ma_K1=np.nan if s == 0 else 0.001,
+            )
+        )
+    gate, v = occupancy_gate(pd.DataFrame(rows), "r3")
+    assert v["n_G1"] == 9 and v["G1_pass"]
+    assert v["n_G2"] == 8 and v["G2_pass"]
+    assert gate.set_index("seed").loc[0, "K1_registers"] is None
+    assert v["n_K1_registers"] == 9

@@ -14,6 +14,10 @@ residuals, and held-out log-likelihood per frame x output under diagonal and
 full covariance (absent outputs marginalised). The diagonal value is checked
 against ``latent.k1_heldout_ll`` (same model). Writes
 results/context_rescaling/latent_covcheck.csv.
+
+``--groups-only`` (§1.37, R4 plant scale): real data only; writes the mean
+|off-diagonal correlation| of each animal x phase's training residual
+covariance to latent_corr_by_group.csv and skips the likelihoods.
 """
 
 from __future__ import annotations
@@ -34,15 +38,38 @@ from experiments.context_rescaling.run_latent_fit import load_stack, simulate_r1
 from glmhmm import ledger  # noqa: E402
 
 
+def mean_abs_offdiag_corr(C: np.ndarray) -> tuple[float, int]:
+    """Mean |correlation| over finite off-diagonal entries of covariance C, and their count."""
+    sd = np.sqrt(np.diag(C))
+    R = C / np.outer(sd, sd)
+    off = R[~np.eye(len(R), dtype=bool)]
+    off = off[np.isfinite(off)]
+    return (float(np.mean(np.abs(off))) if off.size else float("nan")), int(off.size // 2)
+
+
+def corr_by_group(train, alpha: float, tau: float) -> pd.DataFrame:
+    """Per animal x phase: mean |off-diagonal correlation| of K = 1 training residuals."""
+    Wg, per, _, _ = lt.k1_gls(lt.session_moments(train), alpha, tau)
+    cov, _ = lt.residual_cov(train, per, Wg)
+    rows = []
+    for g, C in sorted(cov.items()):
+        animal, phase = g.split("|")
+        r, n = mean_abs_offdiag_corr(np.asarray(C))
+        rows.append(dict(group=g, animal=animal, phase=phase, mean_abs_corr=r, n_pairs=n))
+    return pd.DataFrame(rows)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True, type=Path)
     ap.add_argument("--seeds", type=int, nargs="*", default=[0])
+    ap.add_argument("--groups-only", action="store_true")
     a = ap.parse_args()
     cfg = json.loads(a.config.read_text())
     root = Path(cfg["project_root"])
     conv = root / cfg["output_dir"]
-    out = root / "results" / "context_rescaling" / "latent_covcheck.csv"
+    name = "latent_corr_by_group.csv" if a.groups_only else "latent_covcheck.csv"
+    out = root / "results" / "context_rescaling" / name
     with ledger.Run(
         root,
         "cr_cov_check",
@@ -59,6 +86,12 @@ def main() -> int:
         mom = lt.session_moments(ss)
         alpha, tau, _ = lt.select_penalties([mom[s] for s in tr_seq], meta.day.to_numpy()[tr_seq])
         print(f"alpha={alpha:.4g} tau={tau:.4g}", flush=True)
+        if a.groups_only:
+            df = corr_by_group(lt.subset(ss, tr_seq), alpha, tau)
+            df.to_csv(out, index=False)
+            print(df.round(4).to_string(index=False))
+            run.metrics.update(n_groups=len(df))
+            return 0
         Y0 = ss.Y.copy()
         rows = []
         for data in ["real"] + [f"{k}:{s}" for s in a.seeds for k in ("r1", "r1u")]:
