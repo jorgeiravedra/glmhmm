@@ -13,7 +13,8 @@ scored against their paired null twins (r3n, r4n) by ``occupancy_gate``.
 Reads results/context_rescaling/latent_fits/*.json, keeps the best restart
 (highest training LL) per configuration, and writes
 results/context_rescaling/latent_<set>_runs.csv (one row per configuration)
-and latent_<set>_gate.csv (one row per simulation seed).
+and latent_<set>_gate.csv (one row per simulation seed). ``--noise-rank r``
+keeps the factor-noise fits of §1.39 and writes latent_<set>_fa<r>_*.csv.
 """
 
 from __future__ import annotations
@@ -48,6 +49,8 @@ def load_runs(paths: list[Path]) -> pd.DataFrame:
             restart=a["restart"],
             shift=a.get("shift"),
             sim=a.get("sim") or "",
+            noise_rank=int(a.get("noise_rank") or 0),
+            init=a.get("init") or "",
             train_ll=tr,
         )
         for rec in ("r2", "r3"):
@@ -190,14 +193,16 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True, type=Path)
     ap.add_argument("--set", required=True, help="r1, r1u, r2, r3, r4 (simulations) or real")
+    ap.add_argument("--noise-rank", type=int, default=0, help="keep fits with this factor rank")
     a = ap.parse_args()
+    name = a.set + (f"_fa{a.noise_rank}" if a.noise_rank else "")
     cfg = json.loads(a.config.read_text())
     root = Path(cfg["project_root"])
     res = root / "results" / "context_rescaling"
     with ledger.Run(
         root,
         "cr_latent_collect",
-        params={"set": a.set},
+        params={"set": a.set, "noise_rank": a.noise_rank},
         config={
             "gate": "selected = C1(K=2|3) > max shifted C1(K=2)",
             "pass": {
@@ -207,7 +212,7 @@ def main() -> int:
                 "r4": "G1 |dpi| <= max twin, G2 Mb-Ma(K=2) <= max twin, each >= 8 of 10",
             }.get(a.set, ""),
         },
-        output=res / f"latent_{a.set}_gate.csv",
+        output=res / f"latent_{name}_gate.csv",
         experiment=cfg["experiment"],
         hash_cache=root / "work" / "hashes",
     ) as run:
@@ -220,18 +225,19 @@ def main() -> int:
             keep = kind.isin([a.set, a.set + "n"])
         else:
             keep = kind == a.set
-        runs = runs[keep]
+        # warm-started diagnostics (§1.40 R2-init) are not restarts
+        runs = runs[keep & (runs.noise_rank == a.noise_rank) & (runs.init == "")]
         best = best_restarts(runs)
-        best.to_csv(res / f"latent_{a.set}_runs.csv", index=False)
+        best.to_csv(res / f"latent_{name}_runs.csv", index=False)
         if a.set in ("r3", "r4"):
             gate, verdict = occupancy_gate(occupancy_summary(best), a.set)
-            gate.to_csv(res / f"latent_{a.set}_gate.csv", index=False)
+            gate.to_csv(res / f"latent_{name}_gate.csv", index=False)
             print(gate.round(4).to_string(index=False))
             print(verdict)
             run.metrics.update(verdict)
         elif a.set != "real":
             gate = r1_gate(best)
-            gate.to_csv(res / f"latent_{a.set}_gate.csv", index=False)
+            gate.to_csv(res / f"latent_{name}_gate.csv", index=False)
             print(gate.round(4).to_string(index=False))
             run.metrics.update(
                 n_seeds=len(gate),

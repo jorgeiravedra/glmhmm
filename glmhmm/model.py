@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from . import factor_noise as fa
 from .config import FitConfig
 
 if TYPE_CHECKING:
@@ -76,6 +77,10 @@ class SwitchingGLM:
         self.W_cond: dict = {}  # condition -> (K, D, P)
         self.b_cond: dict = {}
         self.S_group: dict = {}  # noise group -> (K, D, D) diagonal
+        # FitConfig.noise_rank > 0: noise group -> (K, D, r) loadings (S_group
+        # then holds the unique variances), and the pooled full covariance.
+        self.L_group: dict = {}
+        self.S_pool: np.ndarray | None = None
 
     # ------------------------------------------------------------ batching --
     @classmethod
@@ -289,6 +294,15 @@ class SwitchingGLM:
         out = np.empty(len(R))
         for g in np.unique(grp):
             m = grp == g
+            if self.L_group:
+                Mg = None if M is None else M[m]
+                if g in self.L_group:
+                    psi = np.maximum(np.diag(self.S_group[g][k]), self.cfg.var_floor)
+                    out[m] = fa.loglik(R[m], Mg, self.L_group[g][k], psi)
+                else:
+                    assert self.S_pool is not None
+                    out[m] = fa.loglik_full(R[m], Mg, self.S_pool[k])
+                continue
             Sg = self.S_group[g][k] if g in self.S_group else self.S[k]
             vd = np.maximum(np.diag(Sg), self.cfg.var_floor)
             Mg = np.ones((int(m.sum()), R.shape[1]), bool) if M is None else M[m]
@@ -533,15 +547,19 @@ class SwitchingGLM:
         else:
             s = np.array([[R.var() if M is None else np.nanvar(R)]])
         floor = self.cfg.var_floor * np.eye(D)
-        self.S = np.stack([s * (0.5 + rng.random()) + floor for _ in range(self.K)])
+        scales = [0.5 + rng.random() for _ in range(self.K)]
+        self.S = np.stack([s * c + floor for c in scales])
         A = np.full((self.K, self.K), 1.0 / max(self.K, 1))
         np.fill_diagonal(A, 0.9)
         self.A = A / A.sum(1, keepdims=True)
         self.pi = np.full(self.K, 1.0 / self.K)
         self.A_cond, self.pi_cond, self.W_cond, self.b_cond = {}, {}, {}, {}
         self.S_group = {}
+        self.L_group, self.S_pool = {}, None
         if self.cfg.group_noise:
             self.S_group = {g: self.S.copy() for g in np.unique(np.asarray(ss.noise_group))}
+        if self.cfg.noise_rank > 0:
+            self._init_factor_noise(ss, M, R, scales)
         if self.cfg.condition_transitions or self.cfg.condition_weights:
             conds = np.unique(self._conditions(ss))
             if self.cfg.condition_transitions:
@@ -551,12 +569,59 @@ class SwitchingGLM:
                 self.W_cond = {c: self.W.copy() for c in conds}
                 self.b_cond = {c: self.b.copy() for c in conds}
 
+    def _warm_start(
+        self, ss: SessionSet, M: np.ndarray | None, init: dict, resid: np.ndarray | None
+    ) -> None:
+        """Start EM from a fitted parameter bundle instead of a random draw.
+
+        Transitions, weights, intercepts and noise are copied. Conditions
+        and noise groups of ``ss`` missing from the bundle take its pooled
+        transitions / noise. With noise_rank > 0, factor noise is initialised
+        (PPCA per group) from ``resid`` or, if None, from the residuals about
+        the bundle's MAP state path.
+        """
+        src = SwitchingGLM.from_dict(init, self.cfg)
+        if src.K != self.K:
+            raise ValueError(f"init has K={src.K}, model has K={self.K}")
+        self.A, self.pi = src.A.copy(), src.pi.copy()
+        self.W, self.b, self.S = src.W.copy(), src.b.copy(), src.S.copy()
+        self.W_animal = {a: [w.copy() for w in v] for a, v in src.W_animal.items()}
+        self.b_animal = {a: [w.copy() for w in v] for a, v in src.b_animal.items()}
+        self.W_cond, self.b_cond = {}, {}
+        self.A_cond, self.pi_cond = {}, {}
+        if self.cfg.condition_transitions:
+            for c in np.unique(self._conditions(ss)):
+                self.A_cond[c] = np.array(src.A_cond.get(c, src.A), copy=True)
+                self.pi_cond[c] = np.array(src.pi_cond.get(c, src.pi), copy=True)
+        self.L_group, self.S_pool, self.S_group = {}, None, {}
+        if self.cfg.group_noise:
+            for g in np.unique(np.asarray(ss.noise_group)):
+                self.S_group[g] = np.array(src.S_group.get(g, src.S), copy=True)
+        if self.cfg.noise_rank > 0:
+            if resid is None:
+                src.A_cond, src.pi_cond = self.A_cond, self.pi_cond
+                src.S_group = self.S_group
+                z = src.posteriors(ss).argmax(1)
+                means = np.stack([src._state_mean(ss, k) for k in range(self.K)])
+                resid = ss.Y - means[z, np.arange(len(ss.Y))]
+            self._init_factor_noise(ss, M, resid, [1.0] * self.K)
+
     # ----------------------------------------------------------------- fit --
-    def fit(self, ss, verbose: bool | None = None) -> SwitchingGLM:  # noqa: C901
+    def fit(  # noqa: C901
+        self,
+        ss,
+        verbose: bool | None = None,
+        init: dict | None = None,
+        init_resid: np.ndarray | None = None,
+    ) -> SwitchingGLM:
         """Fit by EM with cfg.n_restarts random restarts; keep the best LL.
 
         States are reordered by occupancy afterwards (unless observed_state),
         which fixes EM label switching. Returns self.
+
+        ``init`` (a ``to_dict()`` bundle with the same K) replaces the random
+        start of restart 0 (``_warm_start``); ``init_resid`` optionally gives
+        the residuals the factor noise is initialised from.
         """
         cfg = self.cfg
         verbose = cfg.verbose if verbose is None else verbose
@@ -596,14 +661,18 @@ class SwitchingGLM:
         for r in range(cfg.n_restarts):
             rng = np.random.default_rng(cfg.seed + 1000 * r)
             self.W_animal, self.b_animal = {}, {}
-            self._init(ss, rng, M)
+            if init is not None and r == 0:
+                self._warm_start(ss, M, init, init_resid)
+            else:
+                self._init(ss, rng, M)
             prev, trace, converged, it, ll = -np.inf, [], False, 0, -np.inf
 
             for it in range(cfg.max_iter):  # noqa: B007 - read after the loop
                 gamma, xi, p0, ll, by_cond = self._e_step(ss, batches, self._log_emission_flat(ss))
 
+                posts = self._factor_posteriors(ss, M) if cfg.noise_rank > 0 else None
                 if cfg.hier_tau is not None and cfg.covariance == "diag":
-                    self._m_step_hier(ss, M, gamma, cells)
+                    self._m_step_hier(ss, M, gamma, cells, posts)
                 elif cfg.condition_weights:
                     self._m_step_condition_weights(ss, M, gamma)
                 elif cfg.share_weights and M is not None:
@@ -668,7 +737,9 @@ class SwitchingGLM:
                 for k in range(self.K):  # covariances
                     Rk = Y - self._state_mean(ss, k)
                     w = gamma[:, k]
-                    if cfg.covariance == "diag":
+                    if posts is not None:
+                        self._update_factor_noise(ss, M, Rk, w, k)
+                    elif cfg.covariance == "diag":
                         if M is None:
                             v = w @ Rk**2 / max(w.sum(), 1.0)
                         else:
@@ -726,6 +797,8 @@ class SwitchingGLM:
                     {c: v.copy() for c, v in self.W_cond.items()},
                     {c: v.copy() for c, v in self.b_cond.items()},
                     {g: v.copy() for g, v in self.S_group.items()},
+                    {g: v.copy() for g, v in self.L_group.items()},
+                    None if self.S_pool is None else self.S_pool.copy(),
                 )
 
         (
@@ -743,6 +816,8 @@ class SwitchingGLM:
             self.W_cond,
             self.b_cond,
             self.S_group,
+            self.L_group,
+            self.S_pool,
         ) = best
         self.ll_ = float(best_ll)
         if not cfg.observed_state:
@@ -756,6 +831,7 @@ class SwitchingGLM:
     def _check_options(self, ss: SessionSet) -> None:
         """Reject option combinations the M-step does not implement."""
         cfg = self.cfg
+        self._check_noise_rank(ss)
         if cfg.covariance not in ("full", "diag"):
             raise ValueError(f"covariance must be 'full' or 'diag', got {cfg.covariance!r}")
         other = (
@@ -800,6 +876,15 @@ class SwitchingGLM:
                 if np.unique(cond[idx]).size != 1:
                     raise ValueError("SessionSet.condition must be constant within a sequence")
 
+    def _check_noise_rank(self, ss: SessionSet) -> None:
+        r = self.cfg.noise_rank
+        if r < 0 or r >= max(ss.Y.shape[1], 1):
+            raise ValueError("noise_rank must be in [0, D - 1]")
+        if r > 0 and not self.cfg.group_noise:
+            raise ValueError(
+                "noise_rank > 0 needs group_noise (and so covariance='diag', hier_tau)"
+            )
+
     @staticmethod
     def _hier_cells(ss: SessionSet, M: np.ndarray | None) -> list[tuple]:
         """Row sets with one animal, one noise group and one presence pattern each."""
@@ -821,7 +906,12 @@ class SwitchingGLM:
         return cells
 
     def _m_step_hier(
-        self, ss: SessionSet, M: np.ndarray | None, gamma: np.ndarray, cells: list[tuple]
+        self,
+        ss: SessionSet,
+        M: np.ndarray | None,
+        gamma: np.ndarray,
+        cells: list[tuple],
+        posts: list | None = None,
     ) -> None:
         """Partial pooling W_a = W_group + delta_a, per output, by Schur complement.
 
@@ -836,12 +926,13 @@ class SwitchingGLM:
             delta_a = (G_a + tau I)^-1 (c_a - G_a w)
 
         One Cholesky factor per animal and output; absent outputs only use
-        the cells where they are present.
+        the cells where they are present. With factor noise (``posts``, per
+        state the posterior factor means), the target is y - L_g E[f].
         """
         cfg = self.cfg
         P, D, K = ss.X.shape[1], ss.Y.shape[1], self.K
         Y0 = ss.Y if M is None else np.where(M, ss.Y, 0.0)
-        raw = self._hier_raw(ss, Y0, gamma, cells)
+        raw = self._hier_raw(ss, Y0, gamma, cells, posts)
         animals = sorted({c[0] for c in cells}, key=str)
         an = np.asarray(ss.animal)
         n_ak = {a: gamma[an == a].sum(0) for a in animals}  # (K,) frames per animal, state
@@ -889,9 +980,19 @@ class SwitchingGLM:
                     ba[a][k, d] = bg[k, d]
 
     def _hier_raw(
-        self, ss: SessionSet, Y0: np.ndarray, gamma: np.ndarray, cells: list[tuple]
+        self,
+        ss: SessionSet,
+        Y0: np.ndarray,
+        gamma: np.ndarray,
+        cells: list[tuple],
+        posts: list | None = None,
     ) -> list[list[tuple]]:
-        """Responsibility-weighted sums per state and cell, with group precision weights."""
+        """Responsibility-weighted sums per state and cell, with group precision weights.
+
+        With ``posts`` (factor noise), the target of state k is y - L_g E[f | k];
+        the correction is applied to the sums, so no corrected copy of Y is
+        materialised. Absent outputs of a cell are never read downstream.
+        """
         out = []
         for k in range(self.K):
             per = []
@@ -904,9 +1005,12 @@ class SwitchingGLM:
                     if self.S_group
                     else np.ones(ss.Y.shape[1])
                 )
-                per.append(
-                    (a, pat, om, w.sum(), Xw.sum(0), Xw.T @ Xr, w @ Y0[rows], Xw.T @ Y0[rows])
-                )
+                sy, xy = w @ Y0[rows], Xw.T @ Y0[rows]
+                if posts is not None:
+                    mk, Lg = posts[k][0][rows], self.L_group[g][k]
+                    sy = sy - (w @ mk) @ Lg.T
+                    xy = xy - (Xw.T @ mk) @ Lg.T
+                per.append((a, pat, om, w.sum(), Xw.sum(0), Xw.T @ Xr, sy, xy))
             out.append(per)
         return out
 
@@ -971,6 +1075,95 @@ class SwitchingGLM:
             pooled = np.diag(self.S[k]) - self.cfg.var_floor
             v = np.where(den >= 1.0, (w[m] @ R0**2) / np.maximum(den, 1.0), pooled)
             self.S_group[g][k] = np.diag(v) + self.cfg.var_floor * np.eye(D)
+
+    # ------------------------------------------------------- factor noise --
+    def _group_rows(self, ss: SessionSet) -> dict:
+        grp = np.asarray(ss.noise_group)
+        return {g: np.flatnonzero(grp == g) for g in self.L_group}
+
+    def _init_factor_noise(
+        self, ss: SessionSet, M: np.ndarray | None, R: np.ndarray, scales: list[float]
+    ) -> None:
+        """Per-group PPCA start from the initial ridge residuals, scaled per state like S."""
+        r, D = self.cfg.noise_rank, R.shape[1]
+        vf = self.cfg.var_floor
+        fb = (np.diag(self.S[0]) - vf) / scales[0]  # pooled residual variance
+        grp = np.asarray(ss.noise_group)
+        for g in self.S_group:
+            rows = np.flatnonzero(grp == g)
+            L, psi = fa.init(R[rows], None if M is None else M[rows], r, vf, fb)
+            self.L_group[g] = np.stack([L * np.sqrt(c) for c in scales])
+            self.S_group[g] = np.stack([np.diag(psi * c) + vf * np.eye(D) for c in scales])
+        self._pool_factor_noise(ss, M)
+
+    def _factor_posteriors(self, ss: SessionSet, M: np.ndarray | None) -> list:
+        """Per state: (E[f] (T, r), {group: Posterior}) under the current parameters."""
+        out = []
+        rows_of = self._group_rows(ss)
+        for k in range(self.K):
+            Rk = ss.Y - self._state_mean(ss, k)
+            mk = np.zeros((len(Rk), self.cfg.noise_rank))
+            pk = {}
+            for g, rows in rows_of.items():
+                psi = np.diag(self.S_group[g][k])
+                p = fa.posterior(Rk[rows], None if M is None else M[rows], self.L_group[g][k], psi)
+                mk[rows] = p.mean
+                pk[g] = p
+            out.append((mk, pk))
+        return out
+
+    def _update_factor_noise(
+        self, ss: SessionSet, M: np.ndarray | None, Rk: np.ndarray, w: np.ndarray, k: int
+    ) -> None:
+        """Update loadings and unique variances per group for state k, then the pooled noise.
+
+        Residuals use the weights just updated; up to ``noise_inner_iters``
+        factor EM steps run on each group's weighted residual moments
+        (``factor_noise.em_moments``), from the current (L, psi). With the
+        weights and responsibilities fixed, each step cannot lower the
+        expected log-likelihood, so the outer EM stays monotone.
+        """
+        vf, D = self.cfg.var_floor, Rk.shape[1]
+        Mf = np.isfinite(ss.Y) if M is None else M
+        R0 = np.where(Mf, Rk, 0.0)
+        den = w @ Mf
+        # Fallback for outputs a group barely has: the pooled residual
+        # variance of this state (as for diagonal group noise).
+        fb = np.where(den >= 1.0, (w @ R0**2) / np.maximum(den, 1.0), 1.0)
+        for g, rows in self._group_rows(ss).items():
+            mo = fa.moments(Rk[rows], Mf[rows], w[rows])
+            psi0 = np.diag(self.S_group[g][k]) - vf
+            psi0 = np.where(psi0 > 0, psi0, fb)
+            L, psi, _ = fa.em_moments(
+                mo, self.L_group[g][k], psi0, vf, fb, self.cfg.noise_inner_iters, 1e-10
+            )
+            self.L_group[g][k] = L
+            self.S_group[g][k] = np.diag(psi) + vf * np.eye(D)
+        self._pool_factor_noise(ss, M, k, w)
+
+    def _pool_factor_noise(
+        self, ss: SessionSet, M: np.ndarray | None, k: int | None = None, w=None
+    ) -> None:
+        """Pooled psi (S) and full covariance (S_pool), weighted by frames present per group."""
+        D, vf = ss.Y.shape[1], self.cfg.var_floor
+        Mf = np.isfinite(ss.Y) if M is None else M
+        if self.S_pool is None:
+            self.S_pool = np.zeros((self.K, D, D))
+        ks = range(self.K) if k is None else [k]
+        rows_of = self._group_rows(ss)
+        for kk in ks:
+            wk = np.ones(len(Mf)) if w is None else w
+            num_psi, num_c, den = np.zeros(D), np.zeros((D, D)), np.zeros(D)
+            for g, rows in rows_of.items():
+                n = wk[rows] @ Mf[rows]  # (D,) weight present per output
+                psi = np.diag(self.S_group[g][kk]) - vf
+                Lg = self.L_group[g][kk]
+                num_psi += n * psi
+                num_c += np.sqrt(np.outer(n, n)) * (Lg @ Lg.T + np.diag(psi))
+                den += n
+            dd = np.maximum(den, 1e-12)
+            self.S[kk] = np.diag(num_psi / dd) + vf * np.eye(D)
+            self.S_pool[kk] = num_c / np.sqrt(np.outer(dd, dd)) + vf * np.eye(D)
 
     def _m_step_condition_weights(
         self, ss: SessionSet, M: np.ndarray | None, gamma: np.ndarray
@@ -1109,6 +1302,10 @@ class SwitchingGLM:
             self.W_cond[c], self.b_cond[c] = self.W_cond[c][o], self.b_cond[c][o]
         for g in self.S_group:
             self.S_group[g] = self.S_group[g][o]
+        for g in self.L_group:
+            self.L_group[g] = self.L_group[g][o]
+        if self.S_pool is not None:
+            self.S_pool = self.S_pool[o]
 
     # ------------------------------------------------------------ inference
     def posteriors(self, ss) -> np.ndarray:
@@ -1283,6 +1480,8 @@ class SwitchingGLM:
             W_cond=dict(self.W_cond),
             b_cond=dict(self.b_cond),
             S_group=dict(self.S_group),
+            L_group=dict(self.L_group),
+            S_pool=self.S_pool,
             cfg=vars(self.cfg).copy() if hasattr(self.cfg, "__dict__") else dict(),
         )
 
@@ -1302,4 +1501,6 @@ class SwitchingGLM:
         m.W_cond = dict(d.get("W_cond", {}))
         m.b_cond = dict(d.get("b_cond", {}))
         m.S_group = dict(d.get("S_group", {}))
+        m.L_group = dict(d.get("L_group", {}))
+        m.S_pool = d.get("S_pool")
         return m

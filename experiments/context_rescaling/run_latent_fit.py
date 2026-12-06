@@ -31,6 +31,10 @@ One fit = one (held-out set, K, variant, model, restart):
   R1; post residual cross-population covariance scaled by 0.5 (twin: 1);
   Y drift-residualised.
 
+``--noise-rank r`` (§1.39): noise per animal x phase and state is
+low-rank-plus-diagonal with r factors (``FitConfig.noise_rank``); outputs get
+the suffix ``_fa<r>``. 0 (default) is the diagonal model of §1.21a.
+
 Penalties (alpha, tau) are chosen at K = 1 on the training sessions by inner
 leave-one-day-out (``latent.select_penalties``) and reused for every K.
 
@@ -79,6 +83,10 @@ def tag_of(a: argparse.Namespace) -> str:
         t += f"_shift{a.shift}"
     if a.sim:
         t += "_" + a.sim.replace(":", "")
+    if getattr(a, "noise_rank", 0):
+        t += f"_fa{a.noise_rank}"
+    if getattr(a, "init", None):
+        t += f"_init{a.init}"
     return t
 
 
@@ -359,7 +367,14 @@ def occupancy(m: SwitchingGLM, ss: SessionSet) -> list[dict]:
     return rows
 
 
-def fit_one(train: SessionSet, a: argparse.Namespace, alpha: float, tau: float) -> SwitchingGLM:
+def fit_one(
+    train: SessionSet,
+    a: argparse.Namespace,
+    alpha: float,
+    tau: float,
+    init: dict | None = None,
+    init_resid: np.ndarray | None = None,
+) -> SwitchingGLM:
     cfg = FitConfig(
         n_states=a.K,
         n_restarts=1,
@@ -367,13 +382,51 @@ def fit_one(train: SessionSet, a: argparse.Namespace, alpha: float, tau: float) 
         hier_tau=tau,
         covariance="diag",
         group_noise=True,
+        noise_rank=a.noise_rank,
         condition_transitions=True,
         share_weights=a.variant == "shared",
         max_iter=a.max_iter,
         tol=a.tol,
         seed=20261204 + 1000 * a.restart,
     )
-    return SwitchingGLM(cfg).fit(train)
+    return SwitchingGLM(cfg).fit(train, init=init, init_resid=init_resid)
+
+
+def warm_start(
+    a: argparse.Namespace, root: Path, train: SessionSet, z_train, truth
+) -> tuple[dict | None, np.ndarray | None]:
+    """§1.40 R2-init: (parameter bundle, factor-init residuals) for ``--init``.
+
+    ``oracle``: the simulation truth, factors from residuals about the true
+    state means along the true path. ``diag``: the best (training LL)
+    diagonal-noise fit of the same configuration, factors from residuals
+    about its MAP path.
+    Returns (None, None) without ``--init``.
+    """
+    if not a.init:
+        return None, None
+    if a.model != "Ma":
+        raise ValueError("--init is implemented for model Ma only")
+    if a.init == "oracle":
+        if truth is None:
+            raise ValueError("--init oracle needs a planted-state simulation")
+        m = SwitchingGLM.from_dict(truth["model"], truth["cfg"])
+        means = np.stack([m._state_mean(train, k) for k in range(m.K)])
+        return truth["model"], train.Y - means[z_train, np.arange(len(train.Y))]
+    d = argparse.Namespace(**(vars(a) | {"noise_rank": 0, "init": None}))
+    best, best_ll = None, -np.inf
+    for r in range(10):
+        tag = tag_of(argparse.Namespace(**(vars(d) | {"restart": r})))
+        js = root / "results" / "context_rescaling" / "latent_fits" / f"{tag}.json"
+        if not js.exists():
+            continue
+        ll = json.loads(js.read_text())["train_ll_joint"]
+        if ll > best_ll:
+            best, best_ll = tag, ll
+    if best is None:
+        raise FileNotFoundError("no diagonal-noise fit to warm-start from")
+    with open(root / "work" / "context_rescaling" / "latent_fits" / f"{best}.pkl", "rb") as f:
+        return pickle.load(f)["joint"], None
 
 
 def main() -> int:
@@ -390,6 +443,12 @@ def main() -> int:
     ap.add_argument("--sim", default="")
     ap.add_argument("--max-iter", type=int, default=200)
     ap.add_argument("--tol", type=float, default=1e-6)
+    ap.add_argument(
+        "--noise-rank", type=int, default=0, help="factor rank of the group noise (§1.39)"
+    )
+    ap.add_argument(
+        "--init", choices=("oracle", "diag"), help="warm start (§1.40 R2-init; model Ma only)"
+    )
     a = ap.parse_args()
     if a.K == 1 and a.variant == "shared":
         print("K=1 shared is identical to K=1 free; nothing to do")
@@ -414,7 +473,12 @@ def main() -> int:
         root,
         "cr_latent_fit",
         params=vars(a) | {"config": str(a.config), "tag": tag},
-        config={"drift_knot_s": lt.DRIFT_KNOT_S, "max_iter": a.max_iter, "tol": a.tol},
+        config={
+            "drift_knot_s": lt.DRIFT_KNOT_S,
+            "max_iter": a.max_iter,
+            "tol": a.tol,
+            "noise_rank": a.noise_rank,
+        },
         seed=20261204 + 1000 * a.restart,
         data=data,
         output=out_json,
@@ -437,8 +501,12 @@ def main() -> int:
             shift_x(ss, a.shift, spec.fs)
             log(f"X shifted (seed {a.shift})")
         train, test = lt.subset(ss, tr_seq), lt.subset(ss, te_seq)
+        z_train = None
         if z_true is not None:
+            z_train = z_true[np.isin(ss.seq_id, tr_seq)]
             z_true = z_true[np.isin(ss.seq_id, te_seq)]
+        init, init_resid = warm_start(a, root, train, z_train, truth)
+        log(f"warm start: {a.init or 'none'}")
         del ss
         res: dict = dict(tag=tag, args=vars(a) | {"config": str(a.config)}, alpha=alpha, tau=tau)
         models = {}
@@ -455,7 +523,7 @@ def main() -> int:
                 else lt.subset(test, np.unique(test.seq_id[test.condition == ph]))
             )
             t = time.time()
-            m = fit_one(tr, a, alpha, tau)
+            m = fit_one(tr, a, alpha, tau, init, init_resid)
             log(f"fit {ph or 'joint'}: {len(m.ll_trace_)} iters, {time.time() - t:.0f} s")
             key = ph or "joint"
             models[key] = m.to_dict()

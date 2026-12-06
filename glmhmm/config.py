@@ -468,6 +468,23 @@ class FitConfig:
         squares: each group's frames are weighted by pooled / group
         variance (weight 1 when all groups are equal). Frames of a group
         not seen in training are scored with the pooled variance.
+    noise_rank
+        0 (default): group noise is diagonal. r > 0 (needs group_noise):
+        each noise group and state has low-rank-plus-diagonal noise
+        L L' + diag(psi), L of shape (D, r), so cross-output residual
+        correlation is modelled rather than absorbed by the states. Absent
+        outputs are marginalised (``glmhmm.factor_noise``). Fitted by ECM
+        with the factors as latent variables: the weight step regresses
+        y - L E[f] on x with psi as the per-output variance (the group
+        weighting above, on psi), then L and psi are updated given the new
+        weights. ``S`` then holds the pooled psi (used for the weighting)
+        and ``S_pool`` the pooled full covariance that scores groups not
+        seen in training.
+    noise_inner_iters
+        Factor EM steps per outer EM iteration (noise_rank > 0). They run on
+        each group's residual scatter matrices, so they are cheap; factor
+        analysis converges slowly, and one step per outer iteration leaves
+        the loadings under-converged when the outer EM stops.
 
     With covariance='diag', hier_tau uses a per-output Schur-complement
     solve that also handles absent outputs, group_noise and share_weights
@@ -498,6 +515,8 @@ class FitConfig:
     condition_transitions: bool = False
     condition_weights: bool = False
     group_noise: bool = False
+    noise_rank: int = 0
+    noise_inner_iters: int = 100
 
 
 # ----------------------------------------------------------------- figures --
