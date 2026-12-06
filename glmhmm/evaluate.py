@@ -880,3 +880,78 @@ def permutation_ci(
         return 0.5 * (lo + hi)
 
     return edge(-1.0), edge(1.0)
+
+
+# ------------------------------------------- linear mixed model (REML) --
+def reml_random_intercepts(
+    y: np.ndarray,
+    X: np.ndarray,
+    factors: list[np.ndarray],
+    log_ratio_bounds: tuple[float, float] = (-18.0, 9.0),
+) -> dict:
+    """Gaussian linear mixed model with crossed random intercepts, fit by REML.
+
+    y = X beta + sum_k Z_k u_k + e, with u_k ~ N(0, s_k^2 I) for each factor k
+    (one random intercept per level) and e ~ N(0, s^2 I). The residual
+    variance is profiled out; the variance ratios g_k = s_k^2 / s^2 are
+    optimised on the log scale within ``log_ratio_bounds`` (the lower bound
+    stands for 0). Dense; meant for a few hundred rows.
+
+    Returns beta (GLS), cov_beta, sigma2 (residual), variances (s_k^2 per
+    factor), the restricted log-likelihood and the optimiser's success flag.
+    """
+    from scipy.optimize import minimize
+
+    y = np.asarray(y, float)
+    X = np.asarray(X, float)
+    n, p = X.shape
+    if len(y) != n or not np.isfinite(y).all() or not np.isfinite(X).all():
+        raise ValueError("y and X must be finite with matching rows")
+    Zs = []
+    for f in factors:
+        codes = pd.factorize(np.asarray(f))[0]
+        if len(codes) != n:
+            raise ValueError("every factor needs one level per row")
+        Z = np.zeros((n, codes.max() + 1))
+        Z[np.arange(n), codes] = 1.0
+        Zs.append(Z)
+    Z = np.hstack(Zs) if Zs else np.zeros((n, 0))
+    level_of = np.repeat(np.arange(len(Zs)), [z.shape[1] for z in Zs])
+    ZtZ, ZtX, Zty = Z.T @ Z, Z.T @ X, Z.T @ y
+    XtX, Xty, yty = X.T @ X, X.T @ y, float(y @ y)
+    dof = n - p
+
+    def solve(log_g: np.ndarray) -> tuple[float, np.ndarray, np.ndarray, float]:
+        # Woodbury with H = I + Z D Z': log|H| = log|M|, M = I + D^1/2 Z'Z D^1/2.
+        d = np.sqrt(np.exp(log_g)[level_of])
+        M = np.eye(len(d)) + d[:, None] * ZtZ * d[None, :]
+        Lm = np.linalg.cholesky(M)
+        WX = np.linalg.solve(Lm, d[:, None] * ZtX)
+        Wy = np.linalg.solve(Lm, d * Zty)
+        A = XtX - WX.T @ WX
+        b = Xty - WX.T @ Wy
+        La = np.linalg.cholesky(A)
+        beta = np.linalg.solve(A, b)
+        s2 = (yty - float(Wy @ Wy) - float(beta @ b)) / dof
+        neg2 = dof * np.log(s2) + 2 * np.log(np.diag(Lm)).sum() + 2 * np.log(np.diag(La)).sum()
+        return float(neg2), beta, np.linalg.inv(A), s2
+
+    bounds = [log_ratio_bounds] * len(Zs)
+    best_x, success, best_f = np.zeros(0), True, np.inf
+    for start in (-2.0, 0.0, 2.0, log_ratio_bounds[0] + 1.0) if Zs else ():
+        res = minimize(
+            lambda t: solve(t)[0], np.full(len(Zs), start), method="L-BFGS-B", bounds=bounds
+        )
+        if res.fun < best_f:
+            best_x, success, best_f = res.x, bool(res.success), float(res.fun)
+    neg2, beta, ainv, s2 = solve(best_x)
+    at_floor = best_x <= log_ratio_bounds[0] + 1e-6
+    variances = np.where(at_floor, 0.0, np.exp(best_x) * s2)
+    return dict(
+        beta=beta,
+        cov_beta=s2 * ainv,
+        sigma2=s2,
+        variances=variances,
+        reml_loglik=-0.5 * neg2,
+        success=success,
+    )

@@ -105,6 +105,22 @@ def onset_trains(sc: np.ndarray, levels: tuple[str, ...]) -> np.ndarray:
     return on
 
 
+def kinematic_columns(feat: pd.DataFrame) -> list[str]:
+    """Return the kinematic base features, in design order."""
+    return [c for c in feat.columns if c not in TERRITORY_FEATURES]
+
+
+def transformed_feature(
+    feat: pd.DataFrame, col: str, spec: DesignSpec, affine: Mapping[str, Mapping[str, float]]
+) -> np.ndarray:
+    """One base feature as the design uses it: log1p of the raw value where §1.3 applies."""
+    x = feat[col].to_numpy(float)
+    if col in spec.log1p:
+        raw = (x - affine[col]["b"]) / affine[col]["a"]
+        x = np.log1p(np.clip(raw, 0.0, None))
+    return x
+
+
 def build_session(
     feat: pd.DataFrame,
     labels: np.ndarray,
@@ -131,12 +147,8 @@ def build_session(
     lo, lo_o = int(lags.min()), int(lags_o.min())
 
     cols, names, groups = [], [], []
-    kin = [c for c in feat.columns if c not in TERRITORY_FEATURES]
-    for c in [*kin, *TERRITORY_FEATURES]:
-        x = feat[c].to_numpy(float)
-        if c in spec.log1p:
-            raw = (x - affine[c]["b"]) / affine[c]["a"]
-            x = np.log1p(np.clip(raw, 0.0, None))
+    for c in [*kinematic_columns(feat), *TERRITORY_FEATURES]:
+        x = transformed_feature(feat, c, spec, affine)
         g = "territory" if c in TERRITORY_FEATURES else "kinematic"
         for j in range(B.shape[1]):
             cols.append(_conv(x, B[:, j], lo))

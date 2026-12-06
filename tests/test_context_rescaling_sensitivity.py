@@ -1,0 +1,64 @@
+"""Esr1± contrast and mixed-model sensitivity (DECISIONS §1.49)."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from experiments.context_rescaling import analysis as an
+from experiments.context_rescaling import run_sensitivity as rs
+
+
+def _rows(animal, group, pops, tl, shape=None, post=True, included=True):
+    return [
+        dict(
+            animal=animal,
+            group=group,
+            population=p,
+            status="ok",
+            included=included,
+            r2_post=0.1 if post else np.nan,
+            tl_sym=t,
+            shape_sym=t / 2 if shape is None else shape,
+            u_behaviour_pre=0.05,
+            u_behaviour_post=0.05 + t,
+        )
+        for p, t in zip(pops, tl, strict=True)
+    ]
+
+
+def test_esr1_contrast_uses_regions_with_both_cell_types() -> None:
+    rows = _rows("a", "gdx", ["MeA_rcamp", "MeA_gcamp", "BNST_rcamp"], [0.3, 0.1, 0.9])
+    rows += _rows("a", "gdx", ["PA_rcamp", "PA_gcamp"], [0.2, 0.2])
+    rows += _rows("a", "gdx", ["lPAG_rcamp", "lPAG_gcamp"], [0.5, 0.0], included=False)
+    by_region, per_animal = an.esr1_contrast(pd.DataFrame(rows))
+    assert sorted(by_region.region) == ["MeA", "PA"]  # BNST lacks gcamp; lPAG not included
+    r = per_animal.iloc[0]
+    assert r.n_regions == 2 and r.d_tl_sym == pytest.approx(0.1)
+    assert r.d_shape_sym == pytest.approx(0.05)
+
+
+def _layout(rng, sham_post: bool, effect: float = 0.0):
+    rows = []
+    pops = [f"R{i}_{c}" for i in range(8) for c in ("rcamp", "gcamp")]
+    for k in range(10):
+        g = "gdx" if k < 6 else "sham"
+        tl = rng.normal(0.02 + effect * (g == "gdx"), 0.02, len(pops)) + rng.normal(0, 0.01)
+        rows += _rows(f"m{k}", g, pops, tl, post=g == "gdx" or sham_post)
+    return pd.DataFrame(rows)
+
+
+def test_group_parts_are_blinded_without_sham_post() -> None:
+    per_pop = _layout(np.random.default_rng(0), sham_post=False)
+    assert (rs.mixed_model(per_pop).status == "blinded").all()
+    _, per_animal = an.esr1_contrast(per_pop)
+    assert (rs.esr1_group(per_animal).status == "blinded").all()
+
+
+def test_mixed_model_detects_a_planted_group_effect() -> None:
+    mm = rs.mixed_model(_layout(np.random.default_rng(1), True, effect=0.05)).set_index("question")
+    q1 = mm.loc["Q1"]
+    assert q1.status == "ok" and q1.df == 8 and q1.p < 0.01
+    assert abs(q1.beta_gdx - 0.05) < 4 * q1.se  # coverage itself: tests/test_reml.py
+    assert mm.loc["Q3a", "alternative"] == "two-sided"

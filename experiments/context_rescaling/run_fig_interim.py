@@ -280,7 +280,8 @@ def panel_q3(ax, per_an: pd.DataFrame) -> None:
             ax.scatter(x + jitter(len(v), 10 * j + k, 0.06), v, s=9, c=COL[g], lw=0, zorder=3)
     ax.axhline(0, color="0.6", lw=0.4)
     ax.set_xticks([0, 1])
-    ax.set_xticklabels(["Behaviour\nblock", "Territory"])
+    # §1.46-1.47: the territory term is the home vs partner session mean; Q3b is descriptive
+    ax.set_xticklabels(["Behaviour\nblock (Q3a)", "Home vs partner\nsession mean\n(Q3b, descr.)"])
     ax.set_xlim(-0.6, 1.6)
     ax.set_ylabel("Δ unique R² (post \u2212 pre)")
     ax.text(0.5, 1.0, "sham blinded", transform=ax.transAxes, ha="center", fontsize=5, color="0.5")

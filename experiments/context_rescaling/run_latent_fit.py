@@ -17,6 +17,23 @@ One fit = one (held-out set, K, variant, model, restart):
   a random offset of at least 10 s (seed s), train and test alike.
 - ``--sim r1:s``: R1, Y replaced by a K = 1 simulation (hierarchical K = 1
   fit to all sessions + multivariate phase-randomised residuals, seed s).
+- ``--sim r1u:s``: as R1 but residual phases drawn independently per
+  population, so cross-population correlation is destroyed (§1.34).
+- ``--sim r2:s``: R2, planted K = 2 from the truth fit of
+  ``run_latent_truth.py`` (states simulated from its pre transitions in both
+  phases; residuals of the truth fit, multivariate phase-randomised, seed s).
+  K = 2 free fits also report state accuracy and filter recovery.
+- ``--sim r3:s`` / ``r3n:s``: R3 and its null twin (§1.37). The R2 truth's
+  minority state has stationary occupancy 0.3 pre and 0.6 post (twin: 0.3
+  in both), with identical within-state parameters; Y drift-residualised.
+  K = 2 free M-a fits also report the matched state's occupancy shift.
+- ``--sim r4:s`` / ``r4n:s``: R4 and its null twin (§1.37). K = 1 truth as
+  R1; post residual cross-population covariance scaled by 0.5 (twin: 1);
+  Y drift-residualised.
+
+``--noise-rank r`` (§1.39): noise per animal x phase and state is
+low-rank-plus-diagonal with r factors (``FitConfig.noise_rank``); outputs get
+the suffix ``_fa<r>``. 0 (default) is the diagonal model of §1.21a.
 
 Penalties (alpha, tau) are chosen at K = 1 on the training sessions by inner
 leave-one-day-out (``latent.select_penalties``) and reused for every K.
@@ -35,6 +52,7 @@ results/context_rescaling/latent_fits/<tag>.json.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import pickle
@@ -65,6 +83,10 @@ def tag_of(a: argparse.Namespace) -> str:
         t += f"_shift{a.shift}"
     if a.sim:
         t += "_" + a.sim.replace(":", "")
+    if getattr(a, "noise_rank", 0):
+        t += f"_fa{a.noise_rank}"
+    if getattr(a, "init", None):
+        t += f"_init{a.init}"
     return t
 
 
@@ -79,14 +101,210 @@ def shift_x(ss: SessionSet, seed: int, fs: float) -> None:
         ss.X[idx] = np.roll(ss.X[idx], int(rng.integers(lo, n - lo)), axis=0)
 
 
-def simulate_r1(ss: SessionSet, meta: pd.DataFrame, seed: int, alpha: float, tau: float) -> None:
-    """R1 (in place): Y <- K = 1 prediction + multivariate phase-randomised residuals."""
+TRUTH_R2 = Path("work") / "context_rescaling" / "latent_truth" / "r2.pkl"
+R3_PRE_OCC, R3_POST_OCC = 0.3, 0.6  # stationary occupancy of the planted state (§1.37)
+R4_RHO = 0.5  # post cross-population covariance scale (§1.37)
+
+
+def load_stack(cfg: dict) -> tuple[SessionSet, pd.DataFrame, DesignSpec]:
+    """Converted inputs -> drift-residualised, stacked SessionSet (sham post not read)."""
+    conv = Path(cfg["project_root"]) / cfg["output_dir"]
+    loaded = []
+    for name in ("neural", "features", "labels"):
+        with open(conv / f"{name}.pkl", "rb") as f:
+            loaded.append(pickle.load(f))
+    ses = pd.read_csv(conv / "sessions.csv")
+    affine = json.loads((conv / "report.json").read_text())["affine"]
+    spec = DesignSpec()
+    sessions, names, groups = lt.load_sessions(*loaded, ses, affine, spec)
+    del loaded
+    ss, meta = lt.stack_sessions(sessions, names, groups, spec.fs)
+    return ss, meta, spec
+
+
+def simulate_r1(
+    ss: SessionSet, meta: pd.DataFrame, seed: int, alpha: float, tau: float, independent=False
+) -> None:
+    """R1 (in place): Y <- K = 1 prediction + phase-randomised residuals.
+
+    Multivariate phases by default; ``independent`` draws them per population.
+    """
     rng = np.random.default_rng(seed)
     _, per, _, _ = lt.k1_gls(lt.session_moments(ss), alpha, tau)
     for idx, X, Y in ss.sequences():
         W, b = per[ss.animal[idx[0]]]
         pred = X @ W.T + b
-        ss.Y[idx] = pred + lt.phase_randomise(Y - pred, rng)
+        ss.Y[idx] = pred + lt.phase_randomise(Y - pred, rng, independent)
+
+
+def as_pre(ss: SessionSet) -> SessionSet:
+    """View of ``ss`` with every session labelled pre (the truth model knows only pre)."""
+    return dataclasses.replace(
+        ss,
+        condition=np.full(len(ss.X), "pre"),
+        noise_group=np.char.add(ss.animal.astype(str), "|pre"),
+    )
+
+
+def simulate_r2(ss: SessionSet, truth: dict, seed: int) -> np.ndarray:
+    """R2 (in place): planted K = 2. Returns the true state path z.
+
+    ``truth`` is the bundle written by run_latent_truth.py: {"model":
+    SwitchingGLM.to_dict(), "cfg": FitConfig, ...}.
+
+    Y <- mean_{a, z_t}(x_t) + noise. z is a Markov path from the truth's pre
+    transitions (pre and post alike: no occupancy change). Noise is the
+    truth fit's residual about its MAP state path, multivariate
+    phase-randomised per session, so spectrum, cross-correlation and SNR
+    are those of the real data under the truth model.
+    """
+    rng = np.random.default_rng(seed)
+    m = SwitchingGLM.from_dict(truth["model"], truth["cfg"])
+    z = lt.simulate_states(as_pre(ss), m.A_cond, m.pi_cond, rng)
+    _plant_states(ss, m, z, rng)
+    return z
+
+
+def _plant_states(ss: SessionSet, m: SwitchingGLM, z: np.ndarray, rng) -> None:
+    """In place: Y <- truth state means along ``z`` + phase-randomised truth residuals.
+
+    Residuals are about the truth's MAP path under its pre parameters
+    (multivariate phases, per session). Absent outputs stay NaN.
+    """
+    pre = as_pre(ss)
+    means = np.stack([m._state_mean(pre, k) for k in range(m.K)])  # (K, T, D)
+    zhat = m.posteriors(pre).argmax(1)
+    t = np.arange(len(ss.X))
+    resid = ss.Y - means[zhat, t]
+    Y = means[z, t]
+    for idx, _, _ in ss.sequences():
+        Y[idx] += lt.phase_randomise(resid[idx], rng)
+    Y[~np.isfinite(ss.Y)] = np.nan
+    ss.Y[:] = Y
+
+
+def simulate_r3(
+    ss: SessionSet, truth: dict, seed: int, post_occ: float, fs: float
+) -> tuple[np.ndarray, int]:
+    """R3 / R3n (in place): occupancy shift with identical within-state parameters.
+
+    The truth's minority pre state k* gets stationary occupancy R3_PRE_OCC in
+    pre sessions and ``post_occ`` in post sessions, at the truth's pre
+    relaxation rate (``latent.two_state_transitions``); weights, intercepts
+    and noise are the truth's pre parameters in both phases (§1.37). Y is then
+    drift-residualised per session like the real data. Returns (z, k*).
+    """
+    rng = np.random.default_rng(seed)
+    m = SwitchingGLM.from_dict(truth["model"], truth["cfg"])
+    A0 = np.asarray(m.A_cond["pre"])
+    kstar = int(np.argmin(m.stationary("pre")))
+    A, pi = {}, {}
+    for c, occ in (("pre", R3_PRE_OCC), ("post", post_occ)):
+        A[c] = lt.two_state_transitions(A0, kstar, occ)
+        pi[c] = np.array([occ, 1.0 - occ]) if kstar == 0 else np.array([1.0 - occ, occ])
+    z = lt.simulate_states(ss, A, pi, rng)
+    _plant_states(ss, m, z, rng)
+    lt.drift_residualise_y(ss, fs)
+    return z, kstar
+
+
+def simulate_r4(
+    ss: SessionSet, seed: int, alpha: float, tau: float, rho: float, fs: float
+) -> None:
+    """R4 / R4n (in place): K = 1 truth, post cross-population covariance scaled by ``rho``.
+
+    As R1, but the residual surrogate is ``latent.correlation_scaled_noise``
+    with w = 1 in pre and w = ``rho`` in post sessions; then drift
+    residualisation per session (§1.37).
+    """
+    rng = np.random.default_rng(seed)
+    _, per, _, _ = lt.k1_gls(lt.session_moments(ss), alpha, tau)
+    for idx, X, Y in ss.sequences():
+        W, b = per[ss.animal[idx[0]]]
+        pred = X @ W.T + b
+        w = rho if ss.condition[idx[0]] == "post" else 1.0
+        ss.Y[idx] = pred + lt.correlation_scaled_noise(Y - pred, rng, w)
+    lt.drift_residualise_y(ss, fs)
+
+
+def apply_sim(
+    ss: SessionSet,
+    meta: pd.DataFrame,
+    sim: str,
+    alpha: float,
+    tau: float,
+    root: Path,
+    fs: float,
+) -> tuple[np.ndarray | None, dict | None]:
+    """Replace Y in place by simulation ``sim`` ("" = real data).
+
+    Returns (z_true, truth) for planted-state simulations (R2, R3, R3n; the
+    R3 truth also carries "kstar"), else (None, None).
+    """
+    if not sim:
+        return None, None
+    kind, seed = sim.split(":")
+    if kind in ("r1", "r1u"):
+        simulate_r1(ss, meta, int(seed), alpha, tau, independent=kind == "r1u")
+        return None, None
+    if kind in ("r4", "r4n"):
+        simulate_r4(ss, int(seed), alpha, tau, R4_RHO if kind == "r4" else 1.0, fs)
+        return None, None
+    if kind not in ("r2", "r3", "r3n"):
+        raise ValueError(f"unknown simulation {kind!r}")
+    with open(root / TRUTH_R2, "rb") as f:
+        truth = pickle.load(f)
+    if kind == "r2":
+        return simulate_r2(ss, truth, int(seed)), truth
+    post = R3_POST_OCC if kind == "r3" else R3_PRE_OCC
+    z, kstar = simulate_r3(ss, truth, int(seed), post, fs)
+    return z, truth | {"kstar": kstar}
+
+
+def r3_occupancy(m: SwitchingGLM, test: SessionSet, z: np.ndarray, kstar: int) -> dict:
+    """Occupancy of the fitted state matched to the planted state k* (R3, §1.37).
+
+    The match is the labelling with the higher held-out accuracy against z.
+    dpi = stationary(post) - stationary(pre) of that state under the fit's
+    per-phase transitions; occ_* = its mean held-out posterior per phase;
+    true_occ_* = the realised fraction of held-out frames in k*.
+    """
+    g = m.posteriors(test)
+    zhat = g.argmax(1)
+    acc = [float(np.mean(zhat == z)), float(np.mean(zhat == 1 - z))]
+    j = kstar if acc[0] >= acc[1] else 1 - kstar
+    st = {c: m.stationary(c) for c in ("pre", "post")}
+    out = dict(dpi=float(st["post"][j] - st["pre"][j]), state_acc=max(acc))
+    for c in ("pre", "post"):
+        r = test.condition == c
+        out[f"pi_{c}"] = float(st[c][j])
+        out[f"occ_{c}"] = float(g[r, j].mean())
+        out[f"true_occ_{c}"] = float(np.mean(z[r] == kstar))
+    return out
+
+
+def r2_recovery(m: SwitchingGLM, test: SessionSet, z: np.ndarray, truth: dict) -> dict:
+    """K = 2 free fit vs the planted truth on held-out frames.
+
+    state_acc: frames whose MAP state matches z under the better labelling.
+    filter_corr / diff_corr: correlation over animals x outputs x columns of
+    the fitted per-animal filters / state-difference filters (W_1 - W_2) with
+    the truth's, under that labelling.
+    """
+    zhat = m.posteriors(test).argmax(1)
+    acc = [float(np.mean(zhat == z)), float(np.mean(zhat == 1 - z))]
+    perm = [0, 1] if acc[0] >= acc[1] else [1, 0]
+    fw, tw, fd, td = [], [], [], []
+    for a, Wt in truth["model"]["W_animal"].items():
+        if a not in m.W_animal:
+            continue
+        Wf = np.stack(m.W_animal[a])[perm]
+        fw.append(Wf.ravel())
+        tw.append(np.asarray(Wt).ravel())
+        fd.append((Wf[0] - Wf[1]).ravel())
+        td.append((Wt[0] - Wt[1]).ravel())
+    corr = lambda u, v: float(np.corrcoef(np.concatenate(u), np.concatenate(v))[0, 1])  # noqa: E731
+    return dict(state_acc=max(acc), filter_corr=corr(fw, tw), diff_corr=corr(fd, td))
 
 
 def e3_ll(m: SwitchingGLM, ss: SessionSet) -> np.ndarray:
@@ -149,7 +367,14 @@ def occupancy(m: SwitchingGLM, ss: SessionSet) -> list[dict]:
     return rows
 
 
-def fit_one(train: SessionSet, a: argparse.Namespace, alpha: float, tau: float) -> SwitchingGLM:
+def fit_one(
+    train: SessionSet,
+    a: argparse.Namespace,
+    alpha: float,
+    tau: float,
+    init: dict | None = None,
+    init_resid: np.ndarray | None = None,
+) -> SwitchingGLM:
     cfg = FitConfig(
         n_states=a.K,
         n_restarts=1,
@@ -157,13 +382,51 @@ def fit_one(train: SessionSet, a: argparse.Namespace, alpha: float, tau: float) 
         hier_tau=tau,
         covariance="diag",
         group_noise=True,
+        noise_rank=a.noise_rank,
         condition_transitions=True,
         share_weights=a.variant == "shared",
         max_iter=a.max_iter,
         tol=a.tol,
         seed=20261204 + 1000 * a.restart,
     )
-    return SwitchingGLM(cfg).fit(train)
+    return SwitchingGLM(cfg).fit(train, init=init, init_resid=init_resid)
+
+
+def warm_start(
+    a: argparse.Namespace, root: Path, train: SessionSet, z_train, truth
+) -> tuple[dict | None, np.ndarray | None]:
+    """§1.40 R2-init: (parameter bundle, factor-init residuals) for ``--init``.
+
+    ``oracle``: the simulation truth, factors from residuals about the true
+    state means along the true path. ``diag``: the best (training LL)
+    diagonal-noise fit of the same configuration, factors from residuals
+    about its MAP path.
+    Returns (None, None) without ``--init``.
+    """
+    if not a.init:
+        return None, None
+    if a.model != "Ma":
+        raise ValueError("--init is implemented for model Ma only")
+    if a.init == "oracle":
+        if truth is None:
+            raise ValueError("--init oracle needs a planted-state simulation")
+        m = SwitchingGLM.from_dict(truth["model"], truth["cfg"])
+        means = np.stack([m._state_mean(train, k) for k in range(m.K)])
+        return truth["model"], train.Y - means[z_train, np.arange(len(train.Y))]
+    d = argparse.Namespace(**(vars(a) | {"noise_rank": 0, "init": None}))
+    best, best_ll = None, -np.inf
+    for r in range(10):
+        tag = tag_of(argparse.Namespace(**(vars(d) | {"restart": r})))
+        js = root / "results" / "context_rescaling" / "latent_fits" / f"{tag}.json"
+        if not js.exists():
+            continue
+        ll = json.loads(js.read_text())["train_ll_joint"]
+        if ll > best_ll:
+            best, best_ll = tag, ll
+    if best is None:
+        raise FileNotFoundError("no diagonal-noise fit to warm-start from")
+    with open(root / "work" / "context_rescaling" / "latent_fits" / f"{best}.pkl", "rb") as f:
+        return pickle.load(f)["joint"], None
 
 
 def main() -> int:
@@ -180,6 +443,12 @@ def main() -> int:
     ap.add_argument("--sim", default="")
     ap.add_argument("--max-iter", type=int, default=200)
     ap.add_argument("--tol", type=float, default=1e-6)
+    ap.add_argument(
+        "--noise-rank", type=int, default=0, help="factor rank of the group noise (§1.39)"
+    )
+    ap.add_argument(
+        "--init", choices=("oracle", "diag"), help="warm start (§1.40 R2-init; model Ma only)"
+    )
     a = ap.parse_args()
     if a.K == 1 and a.variant == "shared":
         print("K=1 shared is identical to K=1 free; nothing to do")
@@ -187,6 +456,9 @@ def main() -> int:
     cfg = json.loads(a.config.read_text())
     root = Path(cfg["project_root"])
     conv = root / cfg["output_dir"]
+    data = [conv / "neural.pkl", conv / "features.pkl", conv / "labels.pkl"]
+    if a.sim.split(":")[0] in ("r2", "r3", "r3n"):
+        data.append(root / TRUTH_R2)
     tag = tag_of(a)
     out_json = root / "results" / "context_rescaling" / "latent_fits" / f"{tag}.json"
     out_pkl = root / "work" / "context_rescaling" / "latent_fits" / f"{tag}.pkl"
@@ -201,24 +473,19 @@ def main() -> int:
         root,
         "cr_latent_fit",
         params=vars(a) | {"config": str(a.config), "tag": tag},
-        config={"drift_knot_s": lt.DRIFT_KNOT_S, "max_iter": a.max_iter, "tol": a.tol},
+        config={
+            "drift_knot_s": lt.DRIFT_KNOT_S,
+            "max_iter": a.max_iter,
+            "tol": a.tol,
+            "noise_rank": a.noise_rank,
+        },
         seed=20261204 + 1000 * a.restart,
-        data=[conv / "neural.pkl", conv / "features.pkl", conv / "labels.pkl"],
+        data=data,
         output=out_json,
         experiment=cfg["experiment"],
         hash_cache=root / "work" / "hashes",
     ) as run:
-        loaded = []
-        for name in ("neural", "features", "labels"):
-            with open(conv / f"{name}.pkl", "rb") as f:
-                loaded.append(pickle.load(f))
-        ses = pd.read_csv(conv / "sessions.csv")
-        affine = json.loads((conv / "report.json").read_text())["affine"]
-        spec = DesignSpec()
-        sessions, names, groups = lt.load_sessions(*loaded, ses, affine, spec)
-        del loaded
-        ss, meta = lt.stack_sessions(sessions, names, groups, spec.fs)
-        del sessions
+        ss, meta, spec = load_stack(cfg)
         if a.loao is not None:
             te_mask = (meta.animal == a.loao).to_numpy()
         else:
@@ -227,16 +494,19 @@ def main() -> int:
         mom = lt.session_moments(ss)
         alpha, tau, _ = lt.select_penalties([mom[s] for s in tr_seq], meta.day.to_numpy()[tr_seq])
         log(f"alpha={alpha:.4g} tau={tau:.4g}")
+        z_true, truth = apply_sim(ss, meta, a.sim, alpha, tau, root, spec.fs)
         if a.sim:
-            kind, seed = a.sim.split(":")
-            if kind != "r1":
-                raise ValueError(f"unknown simulation {kind!r}")
-            simulate_r1(ss, meta, int(seed), alpha, tau)
-            log("Y replaced by R1 simulation")
+            log(f"Y replaced by {a.sim} simulation")
         if a.shift is not None:
             shift_x(ss, a.shift, spec.fs)
             log(f"X shifted (seed {a.shift})")
         train, test = lt.subset(ss, tr_seq), lt.subset(ss, te_seq)
+        z_train = None
+        if z_true is not None:
+            z_train = z_true[np.isin(ss.seq_id, tr_seq)]
+            z_true = z_true[np.isin(ss.seq_id, te_seq)]
+        init, init_resid = warm_start(a, root, train, z_train, truth)
+        log(f"warm start: {a.init or 'none'}")
         del ss
         res: dict = dict(tag=tag, args=vars(a) | {"config": str(a.config)}, alpha=alpha, tau=tau)
         models = {}
@@ -253,7 +523,7 @@ def main() -> int:
                 else lt.subset(test, np.unique(test.seq_id[test.condition == ph]))
             )
             t = time.time()
-            m = fit_one(tr, a, alpha, tau)
+            m = fit_one(tr, a, alpha, tau, init, init_resid)
             log(f"fit {ph or 'joint'}: {len(m.ll_trace_)} iters, {time.time() - t:.0f} s")
             key = ph or "joint"
             models[key] = m.to_dict()
@@ -262,9 +532,16 @@ def main() -> int:
             res.setdefault("e3", []).extend(sc["e3"])
             res.setdefault("occ_train", []).extend(occupancy(m, tr))
             res.setdefault("occ_test", []).extend(occupancy(m, te))
+            if truth is not None and a.K == 2 and a.variant == "free" and ph is None:
+                res["r2"] = r2_recovery(m, te, z_true, truth)
+                log(f"R2 recovery: {res['r2']}")
+                if "kstar" in truth:
+                    res["r3"] = r3_occupancy(m, te, z_true, truth["kstar"])
+                    log(f"R3 occupancy: {res['r3']}")
             res[f"train_ll_{key}"] = float(m.ll_)
             res[f"iters_{key}"] = len(m.ll_trace_)
             res[f"converged_{key}"] = bool(m.converged_)
+            res[f"stationary_{key}"] = {c: m.stationary(c).tolist() for c in m.A_cond}
             res[f"dwell_s_{key}"] = {
                 c: m.expected_dwell_s(spec.fs, cond=c).tolist() for c in m.A_cond
             }
