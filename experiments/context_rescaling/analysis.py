@@ -52,6 +52,42 @@ _BASIS = re.compile(r"\|b(\d+)$")
 BEHAVIOUR = ("kinematic", "level", "onset")
 LABELS = ("level", "onset")
 LAMBDAS = np.round(np.linspace(-2.0, 2.0, 41), 3) + 0.0  # + 0.0: no -0.0 key
+HOME_CONST = "home|const"
+VARIANTS = ("primary", "order", "drift")  # §1.44
+
+
+def apply_variant(
+    X: np.ndarray,
+    Y: np.ndarray,
+    names: list[str],
+    groups: np.ndarray,
+    order: int,
+    variant: str,
+    spec: DesignSpec,
+) -> tuple[np.ndarray, np.ndarray, list[str], np.ndarray]:
+    """Design variant of §1.44 for one session's masked rows.
+
+    ``order``: X gains the session-constant column ``order|lin`` (rank 1-6 in
+    the day's concatenated trace, not recording order; §1.46) in its own group.
+    ``drift``: ``home|const`` is dropped, then X
+    and Y are residualised per session on an intercept plus raised-cosine
+    drift basis (knots every ``DRIFT_KNOT_S``, as C4). ``primary`` returns
+    the inputs unchanged.
+    """
+    if variant == "primary":
+        return X, Y, names, groups
+    if variant == "order":
+        X = np.column_stack([X, np.full(len(X), float(order))])
+        return X, Y, [*names, "order|lin"], np.append(groups, "order")
+    if variant != "drift":
+        raise ValueError(f"unknown variant {variant!r}")
+    from .latent import drift_design, residualise
+
+    keep = np.array([n != HOME_CONST for n in names])
+    # Y columns with any NaN stay as they are: SessionStats treats them as absent.
+    Z = drift_design(len(X), spec.fs)
+    names = [n for n, k in zip(names, keep, strict=True) if k]
+    return residualise(X[:, keep], Z), residualise(Y, Z), names, groups[keep]
 
 
 def decay_factors(names: Sequence[str], spec: DesignSpec, lambdas=LAMBDAS) -> np.ndarray:
@@ -139,12 +175,14 @@ def prepare(
     min_shift_s: float = 10.0,
     log: Callable[[str], None] | None = None,
     keep: Mapping[str, np.ndarray] | None = None,
+    variant: str = "primary",
 ) -> Prepared:
     """Designs and statistics for sessions with status ok and valid labels.
 
     ``keep`` (session key -> bool per design row) restricts the statistics to
     those rows (behaviour-matched analysis, §1.18 C.2); sessions without an
-    entry are then dropped.
+    entry are then dropped. ``variant`` is a §1.44 design variant
+    (`apply_variant`), applied after ``keep``.
     """
     spec = spec or DesignSpec()
     say = log or (lambda _m: None)
@@ -160,13 +198,14 @@ def prepare(
             if keep is not None and r.key not in keep:
                 continue
             d = build_session(features[r.key], labels[r.key], r.territory == "home", spec, affine)
-            if names is None:
-                names, groups = d.names, d.groups
-            elif d.names != names:
-                raise RuntimeError(f"{r.key}: design columns differ")
             X, Y = d.X, neural[r.key].to_numpy(float)[d.mask]
             if keep is not None:
                 X, Y = X[keep[r.key]], Y[keep[r.key]]
+            X, Y, nm, gr = apply_variant(X, Y, d.names, d.groups, int(r.order), variant, spec)
+            if names is None:
+                names, groups = nm, gr
+            elif nm != names:
+                raise RuntimeError(f"{r.key}: design columns differ")
             stats[r.key] = session_stats(X, Y)
             if r.phase == "pre":
                 pre_designs[r.key] = (X, Y)
@@ -287,12 +326,18 @@ def kernel_energy(
 
 
 def partition(
-    days: Mapping[str, Stats], groups: np.ndarray, alphas: Sequence[float] = ALPHAS
+    days: Mapping[str, Stats],
+    groups: np.ndarray,
+    alphas: Sequence[float] = ALPHAS,
+    names: Sequence[str] | None = None,
 ) -> dict[str, float]:
     """Held-out R² partition of one phase (§1.1, §1.12); keys carry no phase suffix.
 
-    Full-model R², unique R² per group and of the joint behaviour block, and
-    marginal R² of the labels-only and kinematic-only models.
+    Full-model R², unique R² per group (the §1.3 groups plus any variant
+    group, e.g. "order") and of the joint behaviour block, and marginal R² of
+    the labels-only and kinematic-only models. With ``names``, also the
+    territory split of §1.44: ``u_nest`` (d_nest filters) and ``u_homeconst``
+    (the session constant, "territory/order").
     """
 
     def r2(cols: np.ndarray) -> float:
@@ -300,8 +345,15 @@ def partition(
 
     full = lodo(days, alphas)
     out = {"r2": full}
-    for g in GROUPS:
-        out[f"u_{g}"] = full - r2(np.flatnonzero(groups != g))
+    for g in dict.fromkeys([*GROUPS, *np.asarray(groups).tolist()]):
+        if (groups == g).any():
+            out[f"u_{g}"] = full - r2(np.flatnonzero(groups != g))
+    if names is not None:
+        nm = np.asarray(names)
+        split = {"nest": np.char.startswith(nm, "d_nest"), "homeconst": nm == HOME_CONST}
+        for key, drop in split.items():
+            if drop.any():
+                out[f"u_{key}"] = full - r2(np.flatnonzero(~drop))
     out["u_behaviour"] = full - r2(np.flatnonzero(~np.isin(groups, BEHAVIOUR)))
     out["r2only_labels"] = r2(np.flatnonzero(np.isin(groups, LABELS)))
     out["r2only_kinematic"] = r2(np.flatnonzero(groups == "kinematic"))
@@ -345,7 +397,8 @@ def population_metrics(
                     out[f"k_late_{ph}"], out[f"k_all_{ph}"] = kernel_energy(days, nm, spec, a_pre)
     phases = {"pre": pre} if post is None else {"pre": pre, "post": post}
     for ph, days in phases.items():
-        out.update({f"{k}_{ph}": v for k, v in partition(days, groups, alphas).items()})
+        part = partition(days, groups, alphas, names)
+        out.update({f"{k}_{ph}": v for k, v in part.items()})
     if post is None:
         return out
     out["transfer_pre_to_post"] = transfer(pre, post, alphas)
@@ -438,6 +491,9 @@ def q3_summary(present: pd.DataFrame) -> dict[str, float]:
         return float((present[f"{col}_post"] - present[f"{col}_pre"]).mean())
 
     out = {f"diag_delta_u_{g}": delta(f"u_{g}") for g in GROUPS if g != "territory"}
+    for extra in ("nest", "homeconst", "order"):  # §1.44 split and order variant
+        if f"u_{extra}_post" in present:
+            out[f"diag_delta_u_{extra}"] = delta(f"u_{extra}")
     if "u_behaviour_post" in present:
         out["Q3a_delta_u_behaviour"] = delta("u_behaviour")
         out["Q3b_delta_u_territory"] = delta("u_territory")

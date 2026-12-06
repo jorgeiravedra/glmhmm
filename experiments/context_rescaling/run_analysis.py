@@ -23,6 +23,12 @@ ratio (zscore_constants.csv, scale_ratio.csv), behaviour-shift index
 per_animal.csv. Sham post neural data and z-score constants stay unread
 while blinded.
 No GDX-vs-sham test is computed here.
+
+--variant order|drift (§1.44) runs a design variant: its own prepared
+pickle (prepared_<variant>.pkl, no shift null), inclusion taken from the
+primary per_population.csv, outputs in results/context_rescaling/variants/
+<variant>/, stage 3 skipped. --workers runs animals in parallel processes
+(BLAS capped at one thread each, as the single-CPU job).
 """
 
 from __future__ import annotations
@@ -32,6 +38,8 @@ import json
 import pickle
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -40,6 +48,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from experiments.context_rescaling.analysis import (  # noqa: E402
+    VARIANTS,
+    Prepared,
     animal_kernels,
     animal_metrics,
     animal_summary,
@@ -186,6 +196,41 @@ def shared_gains(prep, animal: str, per_pop: pd.DataFrame) -> dict[str, float]:
     return out
 
 
+def animal_subset(prep: Prepared, animal: str) -> Prepared:
+    """The part of ``prep`` one animal's fits read (keeps worker pickles small)."""
+    ses = prep.sessions[prep.sessions.animal == animal]
+    return replace(
+        prep,
+        sessions=ses.reset_index(drop=True),
+        stats={k: prep.stats[k] for k in ses.key},
+        null_r2={k: v for k, v in prep.null_r2.items() if k == animal},
+    )
+
+
+def run_one(job: tuple) -> tuple[pd.DataFrame, dict, pd.DataFrame, pd.DataFrame]:
+    """Stage 2 for one animal (worker; BLAS capped at one thread).
+
+    ``inclusion`` (population -> bool), if given, replaces the animal's own
+    inclusion flags before summarising (variants, §1.44).
+    """
+    from threadpoolctl import threadpool_limits
+
+    prep, animal, grp, with_post, inclusion = job
+    with threadpool_limits(1):
+        df = animal_metrics(prep, animal, with_post)
+        df.insert(1, "group", grp)
+        if inclusion is not None:
+            df["included_own"] = df.get("included")
+            df["included"] = df.population.map(inclusion).fillna(False).astype(bool)
+        s = animal_summary(df)
+        if with_post:
+            s.update(shared_gains(prep, animal, df))
+        summ = dict(animal=animal, group=grp, post_fitted=with_post, **s)
+        kern = animal_kernels(prep, animal, with_post).assign(group=grp)
+        prof = decay_profile(df).assign(animal=animal, group=grp)
+    return df, summ, kern, prof
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True, type=Path)
@@ -193,14 +238,21 @@ def main() -> int:
     ap.add_argument("--n-shifts", type=int, default=100)
     ap.add_argument("--reprepare", action="store_true")
     ap.add_argument("--skip-checks", action="store_true", help="skip §1.18 B/C stages")
+    ap.add_argument("--variant", choices=VARIANTS, default="primary", help="§1.44")
+    ap.add_argument("--workers", type=int, default=1)
     args = ap.parse_args()
     cfg = json.loads(args.config.read_text())
     root = Path(cfg["project_root"])
     conv = root / cfg["output_dir"]
     work = root / "work" / "context_rescaling"
-    out_dir = root / "results" / "context_rescaling"
+    primary_dir = root / "results" / "context_rescaling"
+    variant = args.variant
+    if variant == "primary":
+        out_dir, prep_path, n_shifts = primary_dir, work / "prepared.pkl", args.n_shifts
+    else:  # §1.44: inclusion from primary, so no shift null
+        out_dir = primary_dir / "variants" / variant
+        prep_path, n_shifts = work / f"prepared_{variant}.pkl", 0
     out_dir.mkdir(parents=True, exist_ok=True)
-    prep_path = work / "prepared.pkl"
     t0 = time.time()
 
     def log(m: str) -> None:
@@ -212,8 +264,8 @@ def main() -> int:
         with ledger.Run(
             root,
             "cr_prepare",
-            params={"n_shifts": args.n_shifts},
-            config={"spec": spec.__dict__, "n_shifts": args.n_shifts, "seed": 0},
+            params={"n_shifts": n_shifts, "variant": variant},
+            config={"spec": spec.__dict__, "n_shifts": n_shifts, "seed": 0, "variant": variant},
             seed=0,
             data=[conv / "neural.pkl", conv / "features.pkl", conv / "labels.pkl"],
             output=prep_path,
@@ -222,7 +274,7 @@ def main() -> int:
         ) as run:
             neural, feats, labels, ses, affine = load(conv)
             prep = prepare(
-                neural, feats, labels, ses, affine, spec, n_shifts=args.n_shifts, log=log
+                neural, feats, labels, ses, affine, spec, n_shifts, log=log, variant=variant
             )
             with open(prep_path, "wb") as f:
                 pickle.dump(prep, f, protocol=5)
@@ -233,26 +285,37 @@ def main() -> int:
     with ledger.Run(
         root,
         "cr_fit",
-        params={"unblind_sham": args.unblind_sham},
-        config={"spec": prep.spec.__dict__, "blinding": "sham post withheld"},
-        data=[prep_path],
+        params={"unblind_sham": args.unblind_sham, "variant": variant, "workers": args.workers},
+        config={
+            "spec": prep.spec.__dict__,
+            "blinding": "sham post withheld",
+            "variant": variant,
+            "inclusion": "own" if variant == "primary" else "primary per_population.csv",
+        },
+        data=[prep_path] + ([] if variant == "primary" else [primary_dir / "per_population.csv"]),
         output=out_dir / "per_population.csv",
         **common,
     ) as run:
         groups = prep.sessions.groupby("animal").group.first()
-        per, summ, kern, prof = [], [], [], []
+        inc_tab = None
+        if variant != "primary":
+            inc_tab = pd.read_csv(primary_dir / "per_population.csv")
+        jobs = []
         for animal, grp in groups.items():
+            inclusion = None
+            if inc_tab is not None:
+                ia = inc_tab[inc_tab.animal == animal]
+                inclusion = dict(zip(ia.population, ia.included.fillna(False), strict=True))
             with_post = grp != "sham" or args.unblind_sham
-            df = animal_metrics(prep, animal, with_post)
-            df.insert(1, "group", grp)
-            per.append(df)
-            s = animal_summary(df)
-            if with_post:
-                s.update(shared_gains(prep, animal, df))
-            summ.append(dict(animal=animal, group=grp, post_fitted=with_post, **s))
-            kern.append(animal_kernels(prep, animal, with_post).assign(group=grp))
-            prof.append(decay_profile(df).assign(animal=animal, group=grp))
-            log(f"{animal} ({grp}): {s}")
+            jobs.append((animal_subset(prep, animal), animal, grp, with_post, inclusion))
+        per, summ, kern, prof = [], [], [], []
+        with ProcessPoolExecutor(args.workers) as ex:
+            for df, s, k, pr in ex.map(run_one, jobs):
+                per.append(df)
+                summ.append(s)
+                kern.append(k)
+                prof.append(pr)
+                log(f"{s['animal']} ({s['group']}): {s}")
         per_df = pd.concat(per, ignore_index=True)
         sum_df = pd.DataFrame(summ)
         per_df.to_csv(out_dir / "per_population.csv", index=False)
@@ -266,7 +329,7 @@ def main() -> int:
             n_population_rows=len(per_df),
             n_included=int(per_df.included.fillna(False).sum()),
         )
-    if not args.skip_checks:  # §1.18 B and C
+    if not args.skip_checks and variant == "primary":  # §1.18 B and C
         sum_df = stage_scale(cfg, root, out_dir, per_df, sum_df, args.unblind_sham, common)
         neural, feats, labels, ses, affine = load(conv)
         sum_df, masks = stage_behaviour(

@@ -28,7 +28,8 @@ in the canonical within-animal order (`CANONICAL_ORDER`).
 
 Outputs, keyed by ``<mouse>_d<day>_<cond>-<terr>-<partner>_t<order>``
 (parseable by `glmhmm.data.parse_session`; ``order`` is the session's
-position within its day):
+rank in the day's concatenated trace, a processing order that is the same
+for every day, not the recording order; DECISIONS §1.46):
 
 ``neural[k]``
     DataFrame (T, 22), columns ``<region>_<channel>``; NaN where a signal is
