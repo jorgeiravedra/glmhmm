@@ -53,7 +53,8 @@ BEHAVIOUR = ("kinematic", "level", "onset")
 LABELS = ("level", "onset")
 LAMBDAS = np.round(np.linspace(-2.0, 2.0, 41), 3) + 0.0  # + 0.0: no -0.0 key
 HOME_CONST = "home|const"
-VARIANTS = ("primary", "order", "drift")  # §1.44
+VARIANTS = ("primary", "order", "drift", "context")  # §1.44, §1.47
+PARTNERS = ("cdf", "cdm")  # one-hots for the context variant; reference balbc
 
 
 def apply_variant(
@@ -64,11 +65,15 @@ def apply_variant(
     order: int,
     variant: str,
     spec: DesignSpec,
+    partner: str = "",
 ) -> tuple[np.ndarray, np.ndarray, list[str], np.ndarray]:
     """Design variant of §1.44 for one session's masked rows.
 
     ``order``: X gains the session-constant column ``order|lin`` (rank 1-6 in
     the day's concatenated trace, not recording order; §1.46) in its own group.
+    The order variant is invalid as a time-of-day control (§1.47).
+    ``context``: session-constant partner one-hots (``PARTNERS``, reference
+    balbc) in group "partner" (§1.3, §1.47).
     ``drift``: ``home|const`` is dropped, then X
     and Y are residualised per session on an intercept plus raised-cosine
     drift basis (knots every ``DRIFT_KNOT_S``, as C4). ``primary`` returns
@@ -79,6 +84,10 @@ def apply_variant(
     if variant == "order":
         X = np.column_stack([X, np.full(len(X), float(order))])
         return X, Y, [*names, "order|lin"], np.append(groups, "order")
+    if variant == "context":
+        oh = np.tile([float(partner == q) for q in PARTNERS], (len(X), 1))
+        names = [*names, *(f"partner|{q}" for q in PARTNERS)]
+        return np.column_stack([X, oh]), Y, names, np.append(groups, ["partner"] * len(PARTNERS))
     if variant != "drift":
         raise ValueError(f"unknown variant {variant!r}")
     from .latent import drift_design, residualise
@@ -201,7 +210,9 @@ def prepare(
             X, Y = d.X, neural[r.key].to_numpy(float)[d.mask]
             if keep is not None:
                 X, Y = X[keep[r.key]], Y[keep[r.key]]
-            X, Y, nm, gr = apply_variant(X, Y, d.names, d.groups, int(r.order), variant, spec)
+            X, Y, nm, gr = apply_variant(
+                X, Y, d.names, d.groups, int(r.order), variant, spec, str(r.partner)
+            )
             if names is None:
                 names, groups = nm, gr
             elif nm != names:
@@ -491,7 +502,7 @@ def q3_summary(present: pd.DataFrame) -> dict[str, float]:
         return float((present[f"{col}_post"] - present[f"{col}_pre"]).mean())
 
     out = {f"diag_delta_u_{g}": delta(f"u_{g}") for g in GROUPS if g != "territory"}
-    for extra in ("nest", "homeconst", "order"):  # §1.44 split and order variant
+    for extra in ("nest", "homeconst", "order", "partner"):  # §1.44, §1.47 variants
         if f"u_{extra}_post" in present:
             out[f"diag_delta_u_{extra}"] = delta(f"u_{extra}")
     if "u_behaviour_post" in present:
@@ -935,3 +946,30 @@ def stability_summary(pairs: pd.DataFrame) -> dict[str, float]:
     within = float(pairs.r2[same].mean()) if same.any() else float("nan")
     out["cross_deficit"] = within - out["cross"]
     return out
+
+
+ESR1_METRICS = ("tl_sym", "shape_sym")  # §1.49 A: Q1 and the §1.18 shape loss
+
+
+def esr1_contrast(per_pop: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Esr1+ (rcamp) minus Esr1- (gcamp) per animal and region (§1.17a, §1.49 A).
+
+    Uses regions where both populations are included and have post data.
+    Returns (by_region, per_animal); per_animal is the unweighted mean over
+    regions with n_regions.
+    """
+    ok = (per_pop.status == "ok") & per_pop.included.fillna(False).astype(bool)
+    d = per_pop[ok & per_pop.r2_post.notna()].copy()
+    d[["region", "cell"]] = d.population.str.rsplit("_", n=1, expand=True)
+    wide = d.pivot_table(
+        index=["animal", "group", "region"], columns="cell", values=list(ESR1_METRICS)
+    )
+    by_region = pd.DataFrame(index=wide.index)
+    for m in ESR1_METRICS:
+        if {(m, "rcamp"), (m, "gcamp")} <= set(wide.columns):
+            by_region[f"d_{m}"] = wide[(m, "rcamp")] - wide[(m, "gcamp")]
+    by_region = by_region.dropna(how="any").reset_index()
+    cols = [f"d_{m}" for m in ESR1_METRICS]
+    per_animal = by_region.groupby(["animal", "group"])[cols].mean()
+    per_animal["n_regions"] = by_region.groupby(["animal", "group"]).size()
+    return by_region, per_animal.reset_index()

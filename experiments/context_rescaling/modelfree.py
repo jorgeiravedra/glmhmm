@@ -33,6 +33,7 @@ Q4_WINDOW_S = (-2.0, 5.0)
 Q4_BASE_S = (-2.0, -1.0)
 Q4_PEAK_S = (0.0, 1.0)
 Q4_SUSTAINED_S = (1.5, 3.0)
+Q4_LATE_END_S = 5.0  # later-maximum check (§1.47)
 BOUT_MIN_S = 3.0
 DURATION_EDGES_S = (3.0, 4.0, 6.0, 10.0, np.inf)
 MIN_ENTRIES = 5
@@ -327,3 +328,21 @@ def peak_sustained(curve: np.ndarray, fs: float) -> tuple[float, float]:
     peak = float(pk[np.argmax(np.abs(pk))])
     sus = float(curve[_sel(lags, Q4_SUSTAINED_S, fs)].mean() * np.sign(peak))
     return peak, sus
+
+
+def peak_timing(curve: np.ndarray, fs: float) -> tuple[float, bool, bool]:
+    """Peak time (s) over Q4_PEAK_S, whether it sits on a window edge, whether it is not the max.
+
+    The third value is True when max |curve| over (Q4_PEAK_S end, Q4_LATE_END_S]
+    exceeds the max over Q4_PEAK_S, i.e. the "peak" is a rising flank, not a
+    transient (§1.47).
+    """
+    lags = _lags(Q4_WINDOW_S, fs)
+    win = _sel(lags, Q4_PEAK_S, fs)
+    i = int(np.argmax(np.abs(curve[win])))
+    t = float(lags[win][i] / fs)
+    edge = i in (0, int(win.sum()) - 1)
+    t_s = lags / fs
+    late = (t_s > Q4_PEAK_S[1]) & (t_s <= Q4_LATE_END_S)
+    later = bool(np.abs(curve[late]).max() > np.abs(curve[win]).max())
+    return t, edge, later

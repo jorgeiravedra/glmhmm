@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from experiments.context_rescaling import modelfree as mf
 from experiments.context_rescaling.design import DesignSpec
@@ -164,3 +165,30 @@ def test_q4_ratio_separates_sustained_from_transient() -> None:
         res[sustained] = sus / abs(peak)
         assert ("x", True) in cur
     assert res[True] > 0.8 and res[False] < 0.1
+
+
+def test_peak_timing_flags_edges_and_rising_flanks() -> None:
+    lags = mf._lags(mf.Q4_WINDOW_S, FS)
+    t = lags / FS
+    transient = np.exp(-(((t - 0.4) / 0.15) ** 2))
+    t_pk, edge, later = mf.peak_timing(transient, FS)
+    assert abs(t_pk - 0.4) < 1 / FS and not edge and not later
+    ramp = np.clip(t, 0, None)  # still rising at 1 s, largest at 5 s
+    t_pk, edge, later = mf.peak_timing(ramp, FS)
+    assert t_pk == pytest.approx(1.0) and edge and later
+
+
+def test_q4_ratios_paired_uses_the_same_pairs_in_both_phases() -> None:
+    from experiments.context_rescaling.run_modelfree import q4_ratios
+
+    base = dict(animal="a", group="gdx", matched=False, curve="obs", included=True)
+    base |= dict(n_entries=9, t_peak=0.5, edge_peak=False, later_larger=False)
+    rows = [
+        dict(base, phase="pre", population="p", state="s1", peak=1.0, sustained=0.5),
+        dict(base, phase="pre", population="p", state="s2", peak=1.0, sustained=1.0),
+        dict(base, phase="post", population="p", state="s1", peak=1.0, sustained=0.5),
+    ]
+    r = q4_ratios(pd.DataFrame(rows)).set_index("phase")
+    assert r.loc["pre", "ratio"] == 0.75 and r.loc["post", "ratio"] == 0.5
+    assert r.loc["pre", "ratio_paired"] == 0.5 == r.loc["post", "ratio_paired"]
+    assert r.loc["pre", "n_pairs_paired"] == 1

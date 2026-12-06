@@ -14,7 +14,10 @@ SPEC = DesignSpec()
 ALPHAS = np.logspace(-5, 1, 7)
 
 
-def _day(rng, step: float, trend: float, T: int = 2400, noise: float = 1.0):
+PARTNER_OF = ("balbc", "cdm", "cdf")  # concatenation rank -> partner, within territory
+
+
+def _day(rng, step: float, trend: float, T: int = 2400, noise: float = 1.0, cdm: float = 0.0):
     """One day of 6 sessions; y = nest filter + step (home) + trend x order + noise.
 
     Returns per-session (X, Y, names, groups, order) with the primary layout:
@@ -26,6 +29,7 @@ def _day(rng, step: float, trend: float, T: int = 2400, noise: float = 1.0):
         nest = rng.normal(size=T)
         kin = rng.normal(size=T)
         y = 0.5 * nest + 0.5 * kin + step * home + trend * order + noise * rng.normal(size=T)
+        y = y + cdm * (PARTNER_OF[(order - 1) % 3] == "cdm")
         X = np.column_stack([nest, kin, np.full(T, float(home))])
         names = ["d_nest_subj_vector|b0", "speed_subj_vector|b0", an.HOME_CONST]
         groups = np.array(["territory", "kinematic", "territory"])
@@ -38,7 +42,8 @@ def _partition(days, variant: str) -> dict[str, float]:
     for d, sessions in enumerate(days):
         parts = []
         for X, Y, names, groups, order in sessions:
-            X, Y, nm, gr = an.apply_variant(X, Y, names, groups, order, variant, SPEC)
+            partner = PARTNER_OF[(order - 1) % 3]
+            X, Y, nm, gr = an.apply_variant(X, Y, names, groups, order, variant, SPEC, partner)
             parts.append(session_stats(X, Y).population(0))
         st[f"day{d}"] = total(parts)
     return an.partition(st, gr, ALPHAS, nm)
@@ -95,3 +100,31 @@ def test_a_within_day_trend_is_absorbed_by_order_and_a_step_is_not() -> None:
     # drift removes session means, so neither a step nor a trend reaches the territory group
     d_st = _partition(step, "drift")
     assert "u_homeconst" not in d_st and d_st["u_nest"] == pytest.approx(d_st["u_territory"])
+
+
+def test_context_variant_separates_partner_from_territory() -> None:
+    """Territory step + cdm effect: u_homeconst survives partner one-hots; u_partner > 0."""
+    days = [_day(np.random.default_rng(30 + i), 0.9, 0.0, cdm=0.8) for i in range(3)]
+    p, c = _partition(days, "primary"), _partition(days, "context")
+    assert c["u_partner"] > 0.05
+    assert c["u_homeconst"] == pytest.approx(p["u_homeconst"], rel=0.25)
+    X, Y = np.ones((4, 1)), np.zeros((4, 1))
+    _, _, nm, gr = an.apply_variant(X, Y, ["a"], np.array(["k"]), 1, "context", SPEC, "cdm")
+    assert nm == ["a", "partner|cdf", "partner|cdm"] and gr.tolist() == ["k", "partner", "partner"]
+
+
+def test_territory_offsets_and_within_day_relabellings() -> None:
+    from experiments.context_rescaling import run_territory_checks as tc
+
+    days = np.repeat([1, 2], 6)
+    home = np.tile([True] * 3 + [False] * 3, 2)
+    H = tc.label_sets(days, home, np.random.default_rng(0))
+    assert H.shape == (1 + 20 * 20, 12) and (H[0] == home).all()
+    assert (H.reshape(-1, 2, 6).sum(axis=2) == 3).all()  # home count kept per day
+    C = np.column_stack([np.where(home, 1.0, -1.0), np.full(12, np.nan)])
+    C[0, 0] = np.nan  # a missing session for population 0
+    off = tc.offsets(C, H[:1])
+    assert off[0, 0] == 2.0 and np.isnan(off[0, 1])
+    stat = np.nanmedian(tc.offsets(C, H), axis=1)
+    p = np.mean(np.abs(stat[1:]) >= abs(stat[0]) - 1e-12)
+    assert p == pytest.approx(2 / 400)  # only the observed labelling and its mirror

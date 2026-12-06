@@ -166,6 +166,7 @@ def run_animal(job: tuple) -> tuple[list, list, dict]:
                     curves[("q4", animal, pop, ph, state, matched)] = c.astype(np.float32)
                     for name, row in zip(("obs", "pred", "level", "onset"), c, strict=True):
                         peak, sus = mf.peak_sustained(row, spec.fs)
+                        t_peak, edge, later = mf.peak_timing(row, spec.fs)
                         q4_rows.append(
                             dict(
                                 meta,
@@ -175,26 +176,57 @@ def run_animal(job: tuple) -> tuple[list, list, dict]:
                                 n_entries=n,
                                 peak=peak,
                                 sustained=sus,
+                                t_peak=t_peak,
+                                edge_peak=edge,
+                                later_larger=later,
                             )
                         )
     return kern_rows, q4_rows, curves
 
 
 def q4_ratios(q4: pd.DataFrame) -> pd.DataFrame:
-    """Per animal x phase x matched x curve: Σ sustained / Σ |peak| over included populations."""
-    inc = q4[q4.included & q4.curve.isin(["obs", "pred"])]
-    g = inc.groupby(["animal", "group", "phase", "matched", "curve"])
-    out = g.apply(
-        lambda d: pd.Series(
+    """Per animal x phase x matched x curve: Σ sustained / Σ |peak| over included populations.
+
+    ``ratio`` sums over every (population, state) pair with enough entries in
+    that phase (§1.42). ``ratio_paired`` keeps only the pairs present in every
+    phase the animal has, so pre and post sum over the same set (§1.47);
+    ``ratio_paired_interior`` further drops pairs whose observed peak sits on a
+    window edge in either phase. Peak-timing summaries are over the paired set.
+    """
+    inc = q4[q4.included & q4.curve.isin(["obs", "pred"])].copy()
+    inc["pair"] = list(zip(inc.population, inc.state, strict=True))
+    n_ph = inc.groupby("animal").phase.transform("nunique")
+    per_pair = inc.groupby(["animal", "matched", "curve", "pair"]).phase.transform("nunique")
+    inc["paired"] = per_pair == n_ph
+    obs = inc[inc.curve == "obs"]
+    edge_any = obs.groupby(["animal", "matched", "pair"]).edge_peak.transform("any")
+    inc["interior"] = False
+    inc.loc[obs.index, "interior"] = ~edge_any
+    inc["interior"] = inc.groupby(["animal", "matched", "pair"]).interior.transform("max")
+
+    def ratio(d: pd.DataFrame) -> float:
+        den = d.peak.abs().sum()
+        return float(d.sustained.sum() / den) if den > 0 else float("nan")
+
+    def summ(d: pd.DataFrame) -> pd.Series:
+        pr = d[d.paired]
+        return pd.Series(
             dict(
-                ratio=d.sustained.sum() / d.peak.abs().sum(),
+                ratio=ratio(d),
                 n_pairs=len(d),
                 n_populations=d.population.nunique(),
+                ratio_paired=ratio(pr),
+                n_pairs_paired=len(pr),
+                ratio_paired_interior=ratio(pr[pr.interior]),
+                n_pairs_paired_interior=int(pr.interior.sum()),
+                frac_edge_peak=float(pr.edge_peak.mean()),
+                median_t_peak=float(pr.t_peak.median()),
+                frac_later_larger=float(pr.later_larger.mean()),
             )
-        ),
-        include_groups=False,
-    )
-    return out.reset_index()
+        )
+
+    g = inc.groupby(["animal", "group", "phase", "matched", "curve"])
+    return g.apply(summ, include_groups=False).reset_index()
 
 
 def main() -> int:
