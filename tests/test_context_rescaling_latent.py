@@ -526,3 +526,48 @@ def test_occupancy_gate_counts_against_twin_max() -> None:
     assert v["n_G2"] == 8 and v["G2_pass"]
     assert gate.set_index("seed").loc[0, "K1_registers"] is None
     assert v["n_K1_registers"] == 9
+
+
+def test_r5_changes_only_post_means_and_pairs_with_the_r3_twin() -> None:
+    import dataclasses
+
+    from experiments.context_rescaling import run_latent_fit as rf
+
+    ss, _, truth = _truth_and_stack(23)
+    a, b = dataclasses.replace(ss, Y=ss.Y.copy()), dataclasses.replace(ss, Y=ss.Y.copy())
+    za, k = rf.simulate_r3(a, truth, seed=4, post_occ=0.3, fs=40.0, post_weights="gain")
+    zb, kb = rf.simulate_r3(b, truth, seed=4, post_occ=0.3, fs=40.0)
+    pre, post = ss.condition == "pre", ss.condition == "post"
+    assert k == kb and np.array_equal(za, zb)  # same state path: occupancy unchanged
+    assert np.allclose(a.Y[pre], b.Y[pre], equal_nan=True)
+    assert not np.allclose(a.Y[post], b.Y[post], equal_nan=True)
+    # the post difference is the drift-residualised difference of the state means
+    m = SwitchingGLM.from_dict(truth["model"], truth["cfg"])
+    mg = SwitchingGLM.from_dict(
+        rf.r5_weights(truth["model"], "gain", ss.feature_names, ss.feature_groups), truth["cfg"]
+    )
+    v = rf.as_pre(ss)
+    t = np.arange(len(ss.X))
+    d = np.stack([mg._state_mean(v, j) - m._state_mean(v, j) for j in range(2)])[za, t]
+    d[pre] = 0.0
+    d = dataclasses.replace(ss, Y=np.where(np.isfinite(ss.Y), d, np.nan))
+    lt.drift_residualise_y(d, 40.0)
+    assert np.allclose((a.Y - b.Y)[post], d.Y[post], equal_nan=True)
+
+
+def test_r5_weights_gain_and_reshape() -> None:
+    from experiments.context_rescaling import run_latent_fit as rf
+
+    names = ["x|b0", "x|b1", "x|b2", "lvl"]
+    groups = np.array(["kinematic", "kinematic", "kinematic", "level"])
+    W = np.arange(2 * 3 * 4, dtype=float).reshape(2, 3, 4)
+    model = dict(W=W, W_animal={"a": W + 1}, b=np.zeros((2, 3)))
+    g = rf.r5_weights(model, "gain", names, groups)
+    assert np.allclose(g["W"], 0.5 * W) and np.allclose(g["W_animal"]["a"], 0.5 * (W + 1))
+    r = rf.r5_weights(model, "reshape", names, groups)
+    assert np.allclose(r["W"][..., :3], W[..., 2::-1]) and np.allclose(r["W"][..., 3], W[..., 3])
+    assert model["W"] is W and np.allclose(model["W"], W)  # input untouched
+    import pytest
+
+    with pytest.raises(ValueError):
+        rf.r5_weights(model, "reshape", ["a", "b", "c", "d"], groups)

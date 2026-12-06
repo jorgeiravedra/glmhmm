@@ -5,7 +5,8 @@
         --config experiments/context_rescaling/config.json
 
 Descriptive, n = animals. Sham post sessions are dropped right after
-``neural.pkl`` is loaded (it is one pickle) and before anything is computed.
+``neural.pkl`` is loaded (it is one pickle) and before anything is computed,
+unless ``--unblind-sham`` (run_unblind.py only, §1.51 C).
 Session means are day-centred per population (each day's z-score is shared
 by its 6 sessions). Populations: those included in the primary analysis.
 
@@ -187,6 +188,7 @@ def variant_compare(res: Path) -> pd.DataFrame:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True, type=Path)
+    ap.add_argument("--unblind-sham", action="store_true", help="only via run_unblind.py")
     a = ap.parse_args()
     cfg = json.loads(a.config.read_text())
     root = Path(cfg["project_root"])
@@ -206,10 +208,11 @@ def main() -> int:
     ) as run:
         ses = pd.read_csv(conv / "sessions.csv")
         ses = ses[(ses.status == "ok") & ses.labels_valid.astype(bool)]
-        ses = ses[~((ses.group == "sham") & (ses.phase == "post"))]
+        if not a.unblind_sham:
+            ses = ses[~((ses.group == "sham") & (ses.phase == "post"))]
         with open(conv / "neural.pkl", "rb") as f:
             neural = pickle.load(f)
-        neural = {k: neural[k] for k in ses.key}  # sham post dropped before any computation
+        neural = {k: neural[k] for k in ses.key}  # sham post dropped unless unblinded
         inc = pd.read_csv(res / "per_population.csv")
         inc = inc[inc.included.fillna(False).astype(bool)]
         pops = inc.groupby("animal").population.apply(set).to_dict()

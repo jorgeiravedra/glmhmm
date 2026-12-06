@@ -12,7 +12,10 @@ simulation a population is included if its simulated pre R² > 0 (the shift
 null is not rerun here).
 
 Writes results/context_rescaling/recovery.csv (one row per animal x scenario
-x seed) and recovery_summary.csv.
+x seed) and recovery_summary.csv. ``--variant drift`` (DECISIONS §1.56) applies
+the drift transform (``analysis.apply_variant``) to every simulated session
+before scoring, so the same plants are scored by the drift-variant metrics;
+outputs recovery_drift.csv and recovery_drift_summary.csv.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ sys.path.insert(0, str(ROOT))
 from experiments.context_rescaling.analysis import (  # noqa: E402
     Prepared,
     animal_summary,
+    apply_variant,
     day_stats,
     population_metrics,
 )
@@ -99,9 +103,17 @@ def setup_animal(animal, ses, neural, feats, labels, affine, spec):
     return X, day_of, names, groups, truth, resid, pre_keys, post_keys
 
 
-def score(animal, X, day_of, names, groups, truth, Y, spec) -> dict:
-    """Run the real per-population metrics and per-animal pooling on simulated Y."""
-    stats = {k: session_stats(X[k], Y[k]) for k in X}
+def score(animal, X, day_of, names, groups, truth, Y, spec, variant="primary") -> dict:
+    """Run the real per-population metrics and per-animal pooling on simulated Y.
+
+    ``variant`` other than primary transforms each session (X and Y) with
+    ``apply_variant`` first; the metrics then use the variant's columns.
+    """
+    stats = {}
+    for k in X:
+        Xk, Yk, nm, gr = apply_variant(X[k], Y[k], names, groups, 0, variant, spec)
+        stats[k] = session_stats(Xk, Yk)
+    names, groups = nm, gr
     sessions = pd.DataFrame(
         [dict(key=k, animal=animal, phase=p, day=d) for k, (p, d) in day_of.items()]
     )
@@ -123,7 +135,9 @@ def main() -> int:
     ap.add_argument("--config", required=True, type=Path)
     ap.add_argument("--animals", nargs="+", default=["R157", "L178", "m3752"])
     ap.add_argument("--seeds", type=int, default=3)
+    ap.add_argument("--variant", choices=("primary", "drift"), default="primary")
     args = ap.parse_args()
+    tag = "" if args.variant == "primary" else f"_{args.variant}"
     cfg = json.loads(args.config.read_text())
     root = Path(cfg["project_root"])
     conv = root / cfg["output_dir"]
@@ -134,11 +148,11 @@ def main() -> int:
     with ledger.Run(
         root,
         "recovery",
-        params={"animals": args.animals, "seeds": args.seeds},
+        params={"animals": args.animals, "seeds": args.seeds, "variant": args.variant},
         config={"spec": spec.__dict__, "plant": plant.__dict__, "scenarios": SCENARIOS},
         seed=0,
         data=[conv / "neural.pkl", conv / "features.pkl", conv / "labels.pkl"],
-        output=out_dir / "recovery.csv",
+        output=out_dir / f"recovery{tag}.csv",
         experiment=cfg["experiment"],
         hash_cache=root / "work" / "hashes",
     ) as run:
@@ -166,21 +180,21 @@ def main() -> int:
                     )
                     if scen == "snr":  # per-day normalisation, as in the data (§1.17)
                         Y = zscore_days(Y, day_of)
-                    summ = score(animal, X, day_of, names, groups, truth, Y, spec)
+                    summ = score(animal, X, day_of, names, groups, truth, Y, spec, args.variant)
                     rows.append(dict(animal=animal, scenario=scen, seed=seed, **summ))
                     vals = ", ".join(
                         f"{k}={v:.3f}" for k, v in summ.items() if k != "n_populations_included"
                     )
                     print(f"[{time.time() - t0:6.0f}s] {animal} {scen} {seed}: {vals}", flush=True)
         df = pd.DataFrame(rows)
-        df.to_csv(out_dir / "recovery.csv", index=False)
+        df.to_csv(out_dir / f"recovery{tag}.csv", index=False)
         cols = [
             c
             for c in df.columns
             if c.startswith(("Q", "P_", "rescale", "diag_", "shape_", "crossday_", "g_joint"))
         ]
         summ = df.groupby("scenario")[cols].agg(["mean", "std"])
-        summ.to_csv(out_dir / "recovery_summary.csv")
+        summ.to_csv(out_dir / f"recovery{tag}_summary.csv")
         run.metrics.update(
             {f"{s}_{c}": float(df[df.scenario == s][c].mean()) for s in SCENARIOS for c in cols}
         )

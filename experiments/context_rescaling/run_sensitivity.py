@@ -4,7 +4,9 @@
     python experiments/context_rescaling/run_sensitivity.py \
         --config experiments/context_rescaling/config.json
 
-Reads ``results/context_rescaling/per_population.csv`` only (no neural data).
+Reads ``results/context_rescaling/per_population.csv`` only (no neural data);
+``--source drift`` reads ``variants/drift/per_population.csv`` and writes to
+``sensitivity/drift/`` (DECISIONS §1.56).
 Before unblinding, sham rows there have no post values, so the GDX-vs-sham
 parts are written as status "blinded" and only GDX / T per-animal values are
 filled. Neither analysis is in the confirmatory family.
@@ -113,11 +115,15 @@ def esr1_group(per_animal: pd.DataFrame) -> pd.DataFrame:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True, type=Path)
+    ap.add_argument("--source", choices=("primary", "drift"), default="primary")
     a = ap.parse_args()
     cfg = json.loads(a.config.read_text())
     root = Path(cfg["project_root"])
     res = root / "results" / "context_rescaling"
     out = res / "sensitivity"
+    src = res / "per_population.csv"
+    if a.source == "drift":
+        out, src = out / "drift", res / "variants" / "drift" / "per_population.csv"
     out.mkdir(parents=True, exist_ok=True)
     with ledger.Run(
         root,
@@ -125,12 +131,12 @@ def main() -> int:
         params=vars(a) | {"config": str(a.config)},
         config={"responses": RESPONSES, "esr1_metrics": list(ESR1_METRICS)},
         seed=0,
-        data=[res / "per_population.csv"],
+        data=[src],
         output=out / "mixed_model.csv",
         experiment=cfg["experiment"],
         hash_cache=root / "work" / "hashes",
     ) as run:
-        per_pop = pd.read_csv(res / "per_population.csv")
+        per_pop = pd.read_csv(src)
         by_region, per_animal = esr1_contrast(per_pop)
         by_region.to_csv(out / "esr1_by_region.csv", index=False, float_format="%.5g")
         per_animal.to_csv(out / "esr1_per_animal.csv", index=False, float_format="%.5g")

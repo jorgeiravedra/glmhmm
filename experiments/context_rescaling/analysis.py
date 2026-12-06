@@ -973,3 +973,35 @@ def esr1_contrast(per_pop: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     per_animal = by_region.groupby(["animal", "group"])[cols].mean()
     per_animal["n_regions"] = by_region.groupby(["animal", "group"]).size()
     return by_region, per_animal.reset_index()
+
+
+CONTEXT = ["day", "territory", "partner"]
+
+
+def common_post_contexts(sessions: pd.DataFrame) -> set[tuple]:
+    """(day, territory, partner) present in every sham animal's usable post data (§1.51 B).
+
+    Metadata only (status and label validity); no neural data.
+    """
+    ok = (sessions.status == "ok") & sessions.labels_valid.astype(bool)
+    sp = sessions[ok & (sessions.group == "sham") & (sessions.phase == "post")]
+    per = [set(map(tuple, g[CONTEXT].itertuples(index=False))) for _, g in sp.groupby("animal")]
+    if not per:
+        raise ValueError("no sham post sessions in the metadata")
+    return set.intersection(*per)
+
+
+def restrict_post(prep: Prepared, contexts: set[tuple]) -> Prepared:
+    """Keep pre sessions and only the post sessions whose context is in ``contexts``."""
+    s = prep.sessions
+    ctx = pd.Series(list(map(tuple, s[CONTEXT].itertuples(index=False))), index=s.index)
+    keep = (s.phase != "post") | ctx.isin(contexts)
+    ses = s[keep].reset_index(drop=True)
+    return Prepared(
+        sessions=ses,
+        names=prep.names,
+        groups=prep.groups,
+        stats={k: prep.stats[k] for k in ses.key},
+        null_r2=prep.null_r2,
+        spec=prep.spec,
+    )

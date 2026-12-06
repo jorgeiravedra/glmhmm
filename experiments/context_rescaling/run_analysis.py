@@ -27,7 +27,12 @@ No GDX-vs-sham test is computed here.
 --variant order|drift (§1.44) runs a design variant: its own prepared
 pickle (prepared_<variant>.pkl, no shift null), inclusion taken from the
 primary per_population.csv, outputs in results/context_rescaling/variants/
-<variant>/, stage 3 skipped. --workers runs animals in parallel processes
+<variant>/, stage 3 skipped. --context-matched (§1.51 B) restricts every
+animal's post sessions to the contexts present in all sham animals' post
+data (from sessions.csv), reusing prepared.pkl; outputs in variants/ctxmatch/.
+With --variant drift it reuses prepared_drift.pkl instead; outputs in
+variants/drift_ctxmatch/ (§1.56).
+--workers runs animals in parallel processes
 (BLAS capped at one thread each, as the single-CPU job).
 """
 
@@ -53,9 +58,11 @@ from experiments.context_rescaling.analysis import (  # noqa: E402
     animal_kernels,
     animal_metrics,
     animal_summary,
+    common_post_contexts,
     day_stats,
     decay_profile,
     prepare,
+    restrict_post,
 )
 from experiments.context_rescaling.behaviour import MIN_KEPT, animal_behaviour  # noqa: E402
 from experiments.context_rescaling.convert import POPULATIONS  # noqa: E402
@@ -240,14 +247,26 @@ def main() -> int:
     ap.add_argument("--skip-checks", action="store_true", help="skip §1.18 B/C stages")
     ap.add_argument("--variant", choices=VARIANTS, default="primary", help="§1.44")
     ap.add_argument("--workers", type=int, default=1)
+    ap.add_argument(
+        "--context-matched",
+        action="store_true",
+        help="§1.51 B: post restricted to contexts present in every sham animal's post data",
+    )
     args = ap.parse_args()
+    if args.context_matched and args.variant not in ("primary", "drift"):
+        ap.error("--context-matched combines only with the primary or drift design")
     cfg = json.loads(args.config.read_text())
     root = Path(cfg["project_root"])
     conv = root / cfg["output_dir"]
     work = root / "work" / "context_rescaling"
     primary_dir = root / "results" / "context_rescaling"
     variant = args.variant
-    if variant == "primary":
+    if args.context_matched:  # reuses the design's statistics, restricted below
+        variant = "ctxmatch" if args.variant == "primary" else f"{args.variant}_ctxmatch"
+        out_dir = primary_dir / "variants" / variant
+        stem = "" if args.variant == "primary" else f"_{args.variant}"
+        prep_path, n_shifts = work / f"prepared{stem}.pkl", 0
+    elif variant == "primary":
         out_dir, prep_path, n_shifts = primary_dir, work / "prepared.pkl", args.n_shifts
     else:  # §1.44: inclusion from primary, so no shift null
         out_dir = primary_dir / "variants" / variant
@@ -260,7 +279,7 @@ def main() -> int:
 
     spec = DesignSpec()
     common = dict(experiment=cfg["experiment"], hash_cache=root / "work" / "hashes")
-    if args.reprepare or not prep_path.exists():
+    if not args.context_matched and (args.reprepare or not prep_path.exists()):
         with ledger.Run(
             root,
             "cr_prepare",
@@ -281,6 +300,12 @@ def main() -> int:
             run.metrics.update(n_sessions=len(prep.sessions), n_columns=len(prep.names))
     with open(prep_path, "rb") as f:
         prep = pickle.load(f)
+    contexts: list = []
+    if args.context_matched:
+        ctx = common_post_contexts(pd.read_csv(conv / "sessions.csv"))
+        prep = restrict_post(prep, ctx)
+        contexts = sorted([int(d), str(t), str(p)] for d, t, p in ctx)
+        log(f"context-matched: {len(contexts)} contexts; {len(prep.sessions)} sessions")
 
     with ledger.Run(
         root,
@@ -291,6 +316,7 @@ def main() -> int:
             "blinding": "sham post withheld",
             "variant": variant,
             "inclusion": "own" if variant == "primary" else "primary per_population.csv",
+            "contexts": contexts,
         },
         data=[prep_path] + ([] if variant == "primary" else [primary_dir / "per_population.csv"]),
         output=out_dir / "per_population.csv",
