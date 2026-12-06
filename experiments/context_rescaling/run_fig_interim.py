@@ -5,6 +5,10 @@
         --config experiments/context_rescaling/config.json
 
 Reads only results/context_rescaling/*.csv; computes nothing beyond layout.
+Since DECISIONS §1.56 the confirmatory Q1 and Q3a come from the drift variant
+(variants/drift/per_animal.csv, bands from recovery_drift_summary.csv):
+panel E is drift Q1, F is main-model Q1 (sensitivity), G shows drift Q3a,
+main-model Q3a and Q3b.
 Sham post data is blinded (DECISIONS §1.2): every post-dependent panel shows
 GDX and testosterone animals only and says so. Not for the manuscript: the
 GDX-vs-sham tests do not exist yet.
@@ -244,45 +248,25 @@ def ref_band(ax, rec: pd.DataFrame | None, metric: str, scen: str, color: str, l
     ax.text(-0.55, m + s, label, fontsize=4.5, va="bottom", ha="left", color="0.35")
 
 
-def panel_q2(ax, per_an: pd.DataFrame, rec: pd.DataFrame | None) -> None:
-    """Q2 (§1.18 A): per animal, transfer loss vs its shape-loss part; simulation means."""
-    for g in ("gdx", "testosterone"):
-        d = per_an[per_an.group == g]
-        ax.scatter(d.Q1_transfer_loss, d.diag_shape_loss, s=9, c=COL[g], lw=0, label=LABEL[g])
-    hi = float(np.nanmax(per_an[["Q1_transfer_loss"]].to_numpy(float)))
-    if rec is not None and ("Q1_transfer_loss", "mean") in rec.columns and "gain" in rec.index:
-        hi = max(hi, float(rec.loc["gain", ("Q1_transfer_loss", "mean")]))
-    hi *= 1.15
-    ax.plot([0, hi], [0, hi], c="0.5", lw=0.5, ls="--")
-    ax.text(hi, hi * 0.97, "all shape", fontsize=4.5, ha="right", va="top", color="0.4")
-    ax.text(hi, 0.002, "pure rescaling", fontsize=4.5, ha="right", va="bottom", color="0.4")
-    if rec is not None and ("diag_shape_loss", "mean") in rec.columns:
-        for scen in ("gain", "reshape", "snr", "transient"):
-            if scen in rec.index:
-                x = rec.loc[scen, ("Q1_transfer_loss", "mean")]
-                y = rec.loc[scen, ("diag_shape_loss", "mean")]
-                if x <= hi:
-                    ax.scatter(x, y, s=12, marker="D", facecolor="none", edgecolor="0.4", lw=0.5)
-                    ax.text(x, y, f" sim. {scen}", fontsize=4, color="0.4", va="bottom")
-    ax.axhline(0, color="0.6", lw=0.4)
-    ax.axvline(0, color="0.6", lw=0.4)
-    ax.set_xlabel("Q1 transfer loss (ΔR²)")
-    ax.set_ylabel("Q2 shape loss (ΔR²)")
-    ax.legend(loc="upper left", fontsize=5, markerscale=1)
-    ax.text(0.5, 1.0, "sham blinded", transform=ax.transAxes, ha="center", fontsize=5, color="0.5")
-
-
-def panel_q3(ax, per_an: pd.DataFrame) -> None:
-    for j, col in enumerate(("Q3a_delta_u_behaviour", "Q3b_delta_u_territory")):
+def panel_q3(ax, per_an: pd.DataFrame, drift_an: pd.DataFrame) -> None:
+    """Q3a drift (test, §1.56), Q3a main model (sensitivity), Q3b main model (descriptive)."""
+    cols = (
+        (drift_an, "Q3a_delta_u_behaviour"),
+        (per_an, "Q3a_delta_u_behaviour"),
+        (per_an, "Q3b_delta_u_territory"),
+    )
+    for j, (df, col) in enumerate(cols):
         for k, g in enumerate(("gdx", "testosterone")):
-            v = per_an.loc[per_an.group == g, col].to_numpy(float)
+            v = df.loc[df.group == g, col].to_numpy(float)
             x = j + (k - 0.5) * 0.3
             ax.scatter(x + jitter(len(v), 10 * j + k, 0.06), v, s=9, c=COL[g], lw=0, zorder=3)
     ax.axhline(0, color="0.6", lw=0.4)
-    ax.set_xticks([0, 1])
+    ax.set_xticks([0, 1, 2])
     # §1.46-1.47: the territory term is the home vs partner session mean; Q3b is descriptive
-    ax.set_xticklabels(["Behaviour\nblock (Q3a)", "Home vs partner\nsession mean\n(Q3b, descr.)"])
-    ax.set_xlim(-0.6, 1.6)
+    ax.set_xticklabels(
+        ["Q3a drift\n(test)", "Q3a main\n(sens.)", "Home vs\npartner\n(Q3b, descr.)"]
+    )
+    ax.set_xlim(-0.6, 2.6)
     ax.set_ylabel("Δ unique R² (post \u2212 pre)")
     ax.text(0.5, 1.0, "sham blinded", transform=ax.transAxes, ha="center", fontsize=5, color="0.5")
 
@@ -328,6 +312,9 @@ def main() -> int:
     eta = pd.read_csv(res / "entry_eta.csv")
     rec_path = res / "recovery_summary.csv"
     rec = pd.read_csv(rec_path, header=[0, 1], index_col=0) if rec_path.exists() else None
+    drift_an = pd.read_csv(res / "variants" / "drift" / "per_animal.csv")  # §1.56
+    recd_path = res / "recovery_drift_summary.csv"
+    rec_d = pd.read_csv(recd_path, header=[0, 1], index_col=0) if recd_path.exists() else None
     groups = dict(zip(per_an.animal, per_an.group, strict=True))
     animals = [a for g in COHORT_ORDER for a in sorted(per_an.animal[per_an.group == g])]
 
@@ -354,18 +341,22 @@ def main() -> int:
     example = panel_example(axk, axe, per_an, per, eta)
     panel(axk, "D", -0.5, 1.25)
 
-    ax = fig.add_subplot(r3[0])
-    strip(ax, per_an, "Q1_transfer_loss", "Q1 transfer loss (ΔR²)")
-    ref_band(ax, rec, "Q1_transfer_loss", "none", "0.6", "sim. none")
-    ref_band(ax, rec, "Q1_transfer_loss", "gain", COL["gdx"], "sim. gain \u00d70.5")
-    ref_band(ax, rec, "Q1_transfer_loss", "snr", "#E69F00", "sim. SNR")
-    panel(ax, "E", -0.3, 1.2)
-    ax = fig.add_subplot(r3[1])
-    panel_q2(ax, per_an, rec)
-    panel(ax, "F", -0.36, 1.2)
+    for col, (df, rc, title, letter) in enumerate(
+        (
+            (drift_an, rec_d, "drift variant: confirmatory (\u00a71.56)", "E"),
+            (per_an, rec, "main model: sensitivity", "F"),
+        )
+    ):
+        ax = fig.add_subplot(r3[col])
+        strip(ax, df, "Q1_transfer_loss", "Q1 transfer loss (ΔR²)")
+        ref_band(ax, rc, "Q1_transfer_loss", "none", "0.6", "sim. none")
+        ref_band(ax, rc, "Q1_transfer_loss", "gain", COL["gdx"], "sim. gain \u00d70.5")
+        ref_band(ax, rc, "Q1_transfer_loss", "snr", "#E69F00", "sim. SNR")
+        ax.set_title(title, fontsize=5, color="0.3")
+        panel(ax, letter, -0.3, 1.2)
     ax = fig.add_subplot(r3[2])
-    panel_q3(ax, per_an)
-    panel(ax, "G", -0.4, 1.2)
+    panel_q3(ax, per_an, drift_an)
+    panel(ax, "G", -0.62, 1.2)
 
     ax = fig.add_subplot(r4[0])
     panel_decay(ax, prof, groups)
