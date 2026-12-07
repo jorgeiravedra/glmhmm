@@ -29,12 +29,13 @@ def test_steps_order_and_guarded_fits() -> None:
     s = ru.steps(4)
     guards = [x[2] for x in s]
     assert guards == [None, "primary", "ctxmatch", "drift", "drift_ctxmatch"] + [None] * 4 + [
-        "latent"
+        "latent",
+        "shared",
     ]
     assert s[1][1] == ["run_analysis.py", "--unblind-sham", "--workers", "4"]
     assert s[3][1][-2:] == ["--variant", "drift"] and "--context-matched" in s[4][1]
     assert s[6][1] == ["run_sensitivity.py", "--source", "drift"]
-    assert s[8][1] == ["run_tests.py"] and s[9][1] == [ru.LATENT]
+    assert s[8][1] == ["run_tests.py"] and s[9][1] == [ru.LATENT] and s[10][1] == [ru.SHARED]
 
 
 def test_latent_guard_and_task_list(tmp_path) -> None:
@@ -122,3 +123,16 @@ def test_ingest_check_rules(tmp_path) -> None:
     v = ingest.verdict(ingest.compare_conversions(tmp_path / "old", tmp_path / "bad"))
     assert any("changed: k1" in x for x in v) and any("missing_in_new: k2" in x for x in v)
     assert any("not sham post: k3" in x for x in v)
+
+
+def test_shared_guard(tmp_path) -> None:
+    """§1.69: a successful unblinded cr_shared row blocks a second unblinded run."""
+
+    def row(name, **kw):
+        r = dict(run_id=name, stage="cr_shared", status="ok", experiment="context_rescaling")
+        (tmp_path / f"{name}_cr_shared.json").write_text(json.dumps(r | kw))
+
+    row("a", params={"unblind": False})
+    assert ru.prior_unblinded(tmp_path, "shared") == []
+    row("b", params={"unblind": True})
+    assert ru.prior_unblinded(tmp_path, "shared") == ["b"]

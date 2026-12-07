@@ -110,3 +110,28 @@ def test_slow_components() -> None:
     assert np.abs(np.diff(s)).max() < 0.05  # slow
     assert (dc.slow_component("behavioural_slow", X, names, False, FS) == -0.5).all()
     assert not dc.slow_component("none", X, names, True, FS).any()
+
+
+class _ReachedError(Exception):
+    pass
+
+
+class _Names(list):
+    def index(self, *_a, **_k):  # first use after the unpack: proves the unpack worked
+        raise _ReachedError
+
+
+def test_sim_animal_unpacks_setup_animal(monkeypatch):
+    """run_recovery.setup_animal returns 9 values since §1.62C; _sim_animal must unpack 9."""
+    import pandas as pd
+
+    from experiments.context_rescaling import run_drift_compare as rdc
+    from experiments.context_rescaling import run_recovery as rr
+
+    ses = pd.DataFrame({"key": ["k"], "territory": ["home"]})
+    monkeypatch.setattr(rr, "load", lambda _p: ({}, {}, {}, ses, {}))
+    monkeypatch.setattr(rr, "setup_animal", lambda *a: (None,) * 2 + (_Names(),) + (None,) * 6)
+    import pytest
+
+    with pytest.raises(_ReachedError):
+        rdc._sim_animal(("A", ".", 1))

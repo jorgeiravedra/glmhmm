@@ -91,6 +91,25 @@ def test_identify_inplace_compact_and_ambiguous() -> None:
     assert amb.problems and "D" not in {s[0] for s in amb.block_of}
 
 
+def test_identify_bracketed_when_a_recomputed_session_is_anchored() -> None:
+    """Most sessions anchored in place, one anchored after relocation (§1.76)."""
+    rng = np.random.default_rng(2)
+    a = rng.integers(8000, 12000, size=18).tolist()
+    decoy = rng.integers(8000, 12000, size=18).tolist()
+    tail = rng.integers(8000, 12000, size=18).tolist()
+    lengths = np.array(decoy + a[:13] + a[14:] + tail + [a[13]])  # slot 13 appended
+    runs = {("A", "pre"): _run("A", "pre", a)}
+    sids = [("A", "pre", *s) for s in cv.CANONICAL_ORDER]
+    free = {0, 4, 16}  # no CSV: placed by rule
+    pos = {k: 18 + k - (k > 13) for k in range(18)}
+    anchors = {sid: pos[k] for k, sid in enumerate(sids) if k not in free and k != 13}
+    anchors[sids[13]] = len(lengths) - 1
+    res = cv.identify_blocks(lengths, runs, anchors, max_excess=5)
+    assert res.problems == []
+    for k in free:
+        assert res.block_of[sids[k]] == pos[k] and res.how[sids[k]] == "bracketed"
+
+
 # --------------------------------------------------------------- alignment --
 def test_dyad_alignment_drops_frames_outside_window() -> None:
     m = np.array([99, 100, 100, 102, 103, 104, 105, np.nan])
@@ -170,7 +189,8 @@ def _write_synthetic(tmp: Path, rng: np.random.Generator) -> dict:  # noqa: C901
             w = len(blk) - (2 if sid == excess else 0)
             windows[sid] = w
             p = f"filtered_clus_labels/{mouse}/{cv.label_group(cond)}/{day}/{terr}/{partner}"
-            fc[f"{p}/sorted"] = rng.integers(1, 32, size=(w, 1)).astype(float)
+            # labels cover the feature block (as in the real data, §1.78)
+            fc[f"{p}/sorted"] = rng.integers(1, 32, size=(len(blk), 1)).astype(float)
     with h5py.File(tmp / "index.mat", "w") as fi, h5py.File(tmp / "traces.mat", "w") as ft:
         for sid in truth:
             mouse, cond, day, terr, partner = sid
@@ -252,3 +272,29 @@ def test_convert_end_to_end(tmp_path: Path) -> None:
     assert res.neural[k0]["VMHvl_rcamp"].isna().all()
     assert ses.loc[k0, "n_populations_missing"] == 1
     assert ses.loc[k0, "labels_valid"] and np.isfinite(res.labels[k0]).all()
+
+
+def test_convert_trims_leading_excess(tmp_path: Path) -> None:
+    """§1.78: a block 2 frames longer than its window loses its first 2 frames."""
+    pytest.importorskip("h5py")
+    import h5py
+
+    s = _write_synthetic(tmp_path, np.random.default_rng(3))
+    res = cv.convert(s["inputs"], s["cohort"], min_votes=2, max_excess=5, trim_leading_excess=True)
+    ses = res.sessions.set_index("key")
+    assert (ses.status == "ok").sum() == 72
+    mouse, cond, day, terr, partner = s["excess"]
+    sel = (ses.animal == mouse) & (ses.cond == cond) & (ses.day == int(day[-1]))
+    sel &= (ses.territory == terr) & (ses.partner == partner)
+    (key,) = ses[sel].index
+    assert ses.loc[key, "trimmed_start"] == 2 and ses.loc[key, "labels_valid"]
+    blk = s["truth"][s["excess"]]
+    a = np.array([AB[c][0] for c in BASE])
+    b = np.array([AB[c][1] for c in BASE])
+    np.testing.assert_allclose(res.features[key].to_numpy(), a * blk[2:] + b, atol=1e-10)
+    with h5py.File(s["inputs"].clusters, "r") as fc:
+        lab = fc[
+            f"filtered_clus_labels/{mouse}/{cv.label_group(cond)}/{day}/{terr}/{partner}/sorted"
+        ]
+        np.testing.assert_array_equal(res.labels[key], lab[()].ravel()[2:])
+    assert (ses.trimmed_start.fillna(0) > 0).sum() == 1

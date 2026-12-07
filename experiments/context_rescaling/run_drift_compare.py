@@ -101,7 +101,7 @@ def _sim_animal(job: tuple) -> list[dict]:
     animal, conv, n_seeds = job
     spec = DesignSpec()
     neural, feats, labels, ses, affine = load(Path(conv))
-    X, day_of, names, groups, truth, resid, pre_k, _ = setup_animal(
+    X, day_of, names, groups, truth, resid, pre_k, _post_k, _dev = setup_animal(
         animal, ses, neural, feats, labels, affine, spec
     )
     del neural, feats, labels

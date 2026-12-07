@@ -1,0 +1,133 @@
+"""Territory gain / reshaping ladder (DECISIONS §1.77)."""
+
+import numpy as np
+import pytest
+
+from experiments.context_rescaling import territory as tr
+from experiments.context_rescaling.suffstats import Stats
+
+P, NB, T = 12, 8, 800
+PARTNERS = ("balbc", "cdf", "cdm")
+
+
+def _sessions(gamma=0.0, delta=None, time_slope=0.0, seed=0, noise=1.0, rank_tilt=False):
+    """3 days x 3 partners x 2 territories; y = drive (1 + gamma t + slope r) + t X_B delta + e."""
+    rng = np.random.default_rng(seed)
+    B = np.arange(P) < NB
+    w = rng.normal(size=P)
+    if delta is not None:  # reshaping only: remove the gain direction (as declared)
+        delta = delta - (delta @ w[B]) / (w[B] @ w[B]) * w[B]
+    out = []
+    for d in (1, 2, 3):
+        order = rng.permutation(6)
+        if rank_tilt:  # home always first: territory confounded with rank
+            order = np.arange(6)
+        for i, (p, terr) in enumerate((p, x) for x in ("home", "partner") for p in PARTNERS):
+            t = 0.5 if terr == "home" else -0.5
+            r = float(order[i]) - 2.5
+            X = rng.normal(size=(T, P))
+            drive = X[:, B] @ w[B]
+            y = X[:, ~B] @ w[~B] + drive * (1 + gamma * t + time_slope * r)
+            if delta is not None:
+                y = y + t * X[:, B] @ delta
+            y = y + noise * rng.normal(size=T)
+            key = f"a_d{d}_intact-{terr}-{p}_t{i}"
+            out.append(tr.TSession(key, "pre", d, p, t, r, X, y[:, None], B))
+    return out
+
+
+def _pp(sessions):
+    days: dict[int, list] = {}
+    for s in sessions:
+        days.setdefault(s.day, []).append(s)
+    return tr.TPopPhase(0, days)
+
+
+def test_design_map_matches_explicit_columns():
+    s = _sessions(seed=1)[0]
+    w0 = np.random.default_rng(2).normal(size=P)
+    h0 = s.X[:, s.B] @ w0[s.B]
+    Z = np.column_stack([s.X, h0, s.r * h0, s.t * h0, s.t * s.X[:, s.B]])
+    st = tr.session_stats(s, 0, "t2", w0)
+    y = s.Y[:, 0]
+    ref = Stats(float(T), Z.sum(0), Z.T @ Z, Z.T @ y, float(y.sum()), float(y @ y))
+    for a in ("sx", "xx", "xy"):
+        np.testing.assert_allclose(getattr(st, a), getattr(ref, a), rtol=1e-10, atol=1e-8)
+
+
+@pytest.mark.parametrize("gamma", [0.0, 0.4])
+def test_gain_recovered_and_null_flat(gamma):
+    pp = _pp(_sessions(gamma=gamma, seed=3))
+    g = tr.territory_gain(pp)
+    assert abs(g["gamma_n"] - gamma) < 0.06
+    r2 = tr.lodo_ladder(pp)
+    if gamma:
+        assert r2["t1"] - r2["t0"] > 0.005
+    else:
+        assert r2["t1"] - r2["t0"] < 0.002
+
+
+def test_time_trend_does_not_leak_into_gamma():
+    pp = _pp(_sessions(time_slope=-0.1, seed=4, rank_tilt=True))
+    assert abs(tr.territory_gain(pp)["gamma_n"]) < 0.06
+
+
+def test_reshaping_detected_by_t2_only():
+    delta = np.random.default_rng(55).normal(size=NB) * 0.5
+    pp = _pp(_sessions(delta=delta, seed=5))
+    r2 = tr.lodo_ladder(pp)
+    assert r2["t2"] - r2["t1"] > 0.01
+    assert abs(tr.territory_gain(pp)["gamma_n"]) < 0.06
+    pp0 = _pp(_sessions(seed=5))
+    r0 = tr.lodo_ladder(pp0)
+    assert r0["t2"] - r0["t1"] < 0.002
+
+
+def test_null_labels_swap_within_pairs_only():
+    ses = _sessions(seed=6)
+    labs = tr.null_labels(ses, np.random.default_rng(0), 20)
+    assert len(labs) == 20
+    real = {s.key: s.t for s in ses}
+    comp = {k: -v for k, v in real.items()}
+    seen = set()
+    for lab in labs:
+        assert lab != real and lab != comp
+        key = tuple(sorted(lab.items()))
+        assert key not in seen
+        seen.add(key)
+        for d in (1, 2, 3):
+            for p in PARTNERS:
+                pair = [s.key for s in ses if s.day == d and s.partner == p]
+                assert sorted(lab[k] for k in pair) == [-0.5, 0.5]
+
+
+def _rows(sim, phase, gamma_n, d_gamma, null, kappa=0.8, d_delta=0.0, pops=3, group="gdx"):
+    out = []
+    for i in range(pops):
+        r = dict(animal="A", group=group, sim=sim, population=f"p{i}", phase=phase)
+        r |= dict(d_gamma=d_gamma, d_delta=d_delta, gamma_n=gamma_n, kappa=kappa)
+        r |= dict(gamma_n_notime=gamma_n, kappa_notime=kappa, r2_m0=0.1, r2_t1=0.1)
+        r |= {f"d_gamma_null_{j:02d}": null for j in range(3)}
+        r |= {f"d_delta_null_{j:02d}": null for j in range(3)}
+        out.append(r)
+    return out
+
+
+def test_collector_detection_kappa_and_change():
+    import pandas as pd
+
+    from experiments.context_rescaling import run_territory_collect as col
+
+    rows = _rows("gain:0", "pre", 0.3, 0.002, 0.0005)
+    rows += _rows("gain:0", "post", 0.1, 0.0001, 0.0005)
+    rows[0]["kappa"] = rows[3]["kappa"] = 0.05  # one population invalid in both phases
+    rows[0]["gamma_n"] = 9.0
+    df = pd.DataFrame(rows)
+    ph = col.phase_summary(df)
+    pre = ph[ph.phase == "pre"].iloc[0]
+    assert pre.gain_detected and pre.n_valid == 2 and pre.gamma_n == 0.3
+    assert not ph[ph.phase == "post"].iloc[0].gain_detected
+    ch = col.change(df)
+    assert ch.dgamma_n.iloc[0] == pytest.approx(-0.2) and ch.n_valid.iloc[0] == 2
+    gc = col.group_contrast(ch)
+    assert set(gc.status) == {"blinded"}

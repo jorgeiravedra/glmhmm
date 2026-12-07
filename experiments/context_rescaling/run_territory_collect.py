@@ -1,0 +1,205 @@
+#!/usr/bin/env python
+"""Collect territory gain / reshaping results (DECISIONS §1.77).
+
+    python experiments/context_rescaling/run_territory_collect.py \\
+        --config experiments/context_rescaling/config.json --set sim|real [--unblind]
+
+``sim``: per recovery run, phase summaries, pre->post change and the
+declared gates -> territory/sim_{phases,change}.csv, territory/sim_gates.csv.
+``real``: per animal x phase summaries, per-animal change and, only when sham
+post is present (``--unblind``), GDX - sham with the exact Welch permutation
+test (two-sided, Holm over the two metrics) and the inverted 95 % CI.
+
+Per animal: ΔR² are unweighted means over included populations; detection
+compares that mean with the max of the 20 label-swap null means. gamma_n is
+the median over populations with kappa >= ``KAPPA_MIN`` (§1.72 rule).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from glmhmm import ledger  # noqa: E402
+from glmhmm.evaluate import permutation_ci, permutation_test  # noqa: E402
+
+KAPPA_MIN = 0.169
+GATES = {
+    "none": "gain detected (pre) <= 1/9 and |median gamma_n| <= 0.05",
+    "gain": "gain detected (pre) >= 7/9 and median gamma_n in [0.20, 0.40]",
+    "reshape": "reshaping detected (pre) >= 7/9 and |median gamma_n| <= 0.05",
+    "loss": "dgamma_n < 0 in 9/9",
+    "time": "with r·h0: gain detected (pre) <= 1/9 and |median gamma_n| <= 0.05",
+}
+SEEDS = ("0", "1", "2")
+
+
+def phase_summary(df: pd.DataFrame) -> pd.DataFrame:
+    """Per (animal, sim, phase): population means, null maxima, detection and gamma_n."""
+    rows = []
+    keys = ["animal", "group", "sim", "phase"]
+    for k, g in df.groupby(keys, dropna=False):
+        ng = g.filter(regex=r"^d_gamma_null_\d+$").mean(axis=0)
+        nd = g.filter(regex=r"^d_delta_null_\d+$").mean(axis=0)
+        ok = g.kappa >= KAPPA_MIN
+        row = dict(zip(keys, k, strict=True)) | {
+            "n_pops": len(g),
+            "d_gamma": float(g.d_gamma.mean()),
+            "d_gamma_null_max": float(ng.max()) if len(ng) else np.nan,
+            "d_delta": float(g.d_delta.mean()),
+            "d_delta_null_max": float(nd.max()) if len(nd) else np.nan,
+            "gamma_n": float(g.gamma_n[ok].median()),
+            "gamma_n_notime": float(g.gamma_n_notime[g.kappa_notime >= KAPPA_MIN].median()),
+            "n_valid": int(ok.sum()),
+            "r2_m0": float(g.r2_m0.mean()),
+            "r2_t1": float(g.r2_t1.mean()),
+            "behav_share_delta": float(g.d_delta.mean() / g.r2_m0.mean()),
+        }
+        row["gain_detected"] = bool(row["d_gamma"] > row["d_gamma_null_max"])
+        row["reshape_detected"] = bool(row["d_delta"] > row["d_delta_null_max"])
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def change(df: pd.DataFrame) -> pd.DataFrame:
+    """Per (animal, sim): post - pre of gamma_n (kappa-valid in both) and of mean ΔR²_δ."""
+    rows = []
+    for (animal, sim), g in df.groupby(["animal", "sim"], dropna=False):
+        w = g.pivot(index="population", columns="phase", values="gamma_n")
+        k = g.pivot(index="population", columns="phase", values="kappa")
+        dd = g.pivot(index="population", columns="phase", values="d_delta")
+        if "post" not in w or "pre" not in w:
+            continue
+        ok = w.notna().all(axis=1) & (k["pre"] >= KAPPA_MIN) & (k["post"] >= KAPPA_MIN)
+        both = dd.notna().all(axis=1)
+        rows.append(
+            dict(
+                animal=animal,
+                group=g.group.iloc[0],
+                sim=sim,
+                dgamma_n=float((w["post"] - w["pre"])[ok].median()),
+                n_valid=int(ok.sum()),
+                dd_delta=float((dd["post"] - dd["pre"])[both].mean()),
+            )
+        )
+    return pd.DataFrame(rows)
+
+
+def sim_gates(ph: pd.DataFrame, ch: pd.DataFrame) -> pd.DataFrame:
+    """Declared §1.77 gates over the 9 runs of each scenario."""
+    ph = ph.assign(scenario=ph.sim.str.split(":").str[0])
+    pre = ph[ph.phase == "pre"]
+    out = []
+
+    def add(gate, n, count, passed, median=np.nan):
+        out.append(
+            dict(gate=gate, rule=GATES[gate], n=n, count=count, median=median, passed=passed)
+        )
+
+    for sc in ("none", "time"):
+        g = pre[pre.scenario == sc]
+        k, med = int(g.gain_detected.sum()), float(g.gamma_n.median())
+        add(sc, len(g), k, k <= 1 and abs(med) <= 0.05, med)
+    g = pre[pre.scenario == "gain"]
+    k, med = int(g.gain_detected.sum()), float(g.gamma_n.median())
+    add("gain", len(g), k, k >= 7 and 0.20 <= med <= 0.40, med)
+    g = pre[pre.scenario == "reshape"]
+    k, med = int(g.reshape_detected.sum()), float(g.gamma_n.median())
+    add("reshape", len(g), k, k >= 7 and abs(med) <= 0.05, med)
+    c = ch[ch.sim.str.startswith("loss:")]
+    k = int((c.dgamma_n < 0).sum())
+    add("loss", len(c), k, k == 9 and len(c) == 9, float(c.dgamma_n.median()))
+    return pd.DataFrame(out)
+
+
+def group_contrast(ch: pd.DataFrame) -> pd.DataFrame:
+    """GDX - sham per metric: exact Welch permutation p (two-sided, Holm) and 95 % CI."""
+    rows = []
+    v = ch.set_index("animal")
+    for name in ("dgamma_n", "dd_delta"):
+        x = v.loc[v.group == "gdx", name].dropna().to_numpy()
+        y = v.loc[v.group == "sham", name].dropna().to_numpy()
+        if len(y) < 2:
+            rows.append(dict(metric=name, status="blinded", n_gdx=len(x), n_sham=len(y)))
+            continue
+        t = permutation_test(x, y, "two-sided", "welch")
+        lo, hi = permutation_ci(x, y, 0.95, "welch")
+        rows.append(
+            dict(
+                metric=name,
+                status="unblinded",
+                n_gdx=len(x),
+                n_sham=len(y),
+                diff=float(x.mean() - y.mean()),
+                ci_lo=lo,
+                ci_hi=hi,
+                p=t["p"],
+            )
+        )
+    out = pd.DataFrame(rows)
+    if "p" in out and out.p.notna().any():
+        order = out.p.sort_values().index
+        m, run = out.p.notna().sum(), 0.0
+        for i, ix in enumerate(order):
+            run = max(run, min(1.0, out.p[ix] * (m - i)))
+            out.loc[ix, "p_holm"] = run
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", required=True, type=Path)
+    ap.add_argument("--set", choices=("sim", "real"), required=True)
+    ap.add_argument("--unblind", action="store_true")
+    a = ap.parse_args()
+    cfg = json.loads(a.config.read_text())
+    root = Path(cfg["project_root"])
+    base = root / "results" / "context_rescaling" / "territory"
+    sub = "sim" if a.set == "sim" else ("real_unblind" if a.unblind else "real")
+    paths = sorted((base / sub).glob("*.csv"))
+    if a.set == "sim":
+        paths = [p for p in paths if p.stem.split("_")[1] in SEEDS]  # declared seeds
+    with ledger.Run(
+        root,
+        "cr_territory_collect",
+        params={"set": a.set, "unblind": a.unblind},
+        config={"section": "1.77", "gates": GATES if a.set == "sim" else {}},
+        data=paths,
+        output=base / f"{sub}_summary.csv",
+        experiment=cfg["experiment"],
+        hash_cache=root / "work" / "hashes",
+    ) as run:
+        df = pd.concat([pd.read_csv(p, keep_default_na=False, na_values=[""]) for p in paths])
+        df["sim"] = df["sim"].astype(object).where(df["sim"].notna(), "").astype(str)
+        ph, ch = phase_summary(df), change(df)
+        ph.to_csv(base / f"{sub}_phases.csv", index=False)
+        ch.to_csv(base / f"{sub}_change.csv", index=False)
+        pd.set_option("display.width", 220)
+        print(ph.round(5).to_string(index=False))
+        print(ch.round(5).to_string(index=False))
+        if a.set == "sim":
+            gates = sim_gates(ph, ch)
+            gates.to_csv(base / "sim_gates.csv", index=False)
+            print(gates.to_string(index=False))
+            run.metrics.update({f"pass_{r.gate}": bool(r.passed) for r in gates.itertuples()})
+        else:
+            gc = group_contrast(ch)
+            gc.to_csv(base / f"{sub}_groups.csv", index=False)
+            print(gc.to_string(index=False))
+        pd.concat([ph.assign(table="phase"), ch.assign(table="change")]).to_csv(
+            base / f"{sub}_summary.csv", index=False
+        )
+    ledger.rebuild(root)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

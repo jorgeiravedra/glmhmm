@@ -22,6 +22,9 @@ Steps (each a ledgered script, stopped at the first failure):
     (latent_tasks/real.txt) plus ``--unblind-sham``, submitted with sbatch.
     Collect it when it finishes with
     ``run_latent_collect.py --set real --unblind``.
+11. the shared-activity gain-coupling array with sham post (§1.69): the
+    blinded task list (shared/real.txt) plus ``--unblind``, submitted with
+    sbatch. Collect with ``run_shared_collect.py --set real --unblind``.
 
 ``--ingest`` (§1.62 B), for a new delivery of sessions: three steps come
 first (copy work/context_rescaling/converted/ to
@@ -29,7 +32,7 @@ converted_pre_ingest_<date>/, run_convert.py, run_ingest_check.py against
 the copy), and the primary and drift unblinded fits get ``--reprepare``.
 Step numbers then shift by three.
 
-``--resume-from k`` restarts at step k after a failure. Steps 2-5 and 10
+``--resume-from k`` restarts at step k after a failure. Steps 2-5, 10 and 11
 refuse to run if the ledger already holds a successful unblinded fit of that
 kind.
 """
@@ -49,8 +52,10 @@ ROOT = HERE.parents[1]
 
 
 LATENT = "@latent"  # step marker: submit the unblinded latent array
+SHARED = "@shared"  # step marker: submit the unblinded shared-activity array (§1.69)
 ARCHIVE_CONVERTED = "@archive_converted"  # step marker: copy the converted inputs (§1.62)
 LATENT_TASKS = Path("work") / "context_rescaling" / "latent_tasks" / "real.txt"
+SHARED_TASKS = Path("work") / "context_rescaling" / "shared" / "real.txt"
 
 
 def converted_copy(stamp: str) -> Path:
@@ -91,6 +96,7 @@ def steps(workers: int, ingest: str | None = None) -> list[tuple[str, list[str],
         ("territory checks, unblinded", ["run_territory_checks.py", "--unblind-sham"], None),
         ("tests", ["run_tests.py"], None),
         ("K > 1 latent array, unblinded (sbatch)", [LATENT], "latent"),
+        ("shared-activity array, unblinded (sbatch, §1.69)", [SHARED], "shared"),
     ]
 
 
@@ -105,9 +111,22 @@ def git_clean(root: Path) -> tuple[bool, str]:
 def prior_unblinded(rows_dir: Path, variant: str) -> list[str]:
     """Run ids of successful unblinded context_rescaling fits of ``variant``.
 
-    ``variant`` "latent" means any ``cr_latent_fit`` row; otherwise ``cr_fit``
-    rows of that design variant.
+    ``variant`` "latent" means any ``cr_latent_fit`` row, "shared" any
+    ``cr_shared`` row with ``unblind``; otherwise ``cr_fit`` rows of that
+    design variant.
     """
+    if variant == "shared":
+        hits = []
+        for f in sorted(rows_dir.glob("*cr_shared*.json")):
+            r = json.loads(f.read_text())
+            if (
+                r.get("stage") == "cr_shared"
+                and r.get("status") == "ok"
+                and r.get("experiment") == "context_rescaling"
+                and (r.get("params") or {}).get("unblind")
+            ):
+                hits.append(r["run_id"])
+        return hits
     stage = "cr_latent_fit" if variant == "latent" else "cr_fit"
     hits = []
     for f in sorted(rows_dir.glob(f"*{stage}*.json")):
@@ -152,6 +171,22 @@ def submit_latent(root: Path) -> int:
     return subprocess.run(cmd, cwd=root).returncode
 
 
+def submit_shared(root: Path) -> int:
+    """Write shared/real_unblind.txt (blinded list + ``--unblind``) and submit it."""
+    src = root / SHARED_TASKS
+    dst = src.with_name("real_unblind.txt")
+    lines = [f"{ln.strip()} --unblind" for ln in src.read_text().splitlines() if ln.strip()]
+    dst.write_text("".join(f"{ln}\n" for ln in lines))
+    cmd = [
+        "sbatch",
+        f"--array=0-{len(lines) - 1}",
+        f"--export=ALL,TASKS={dst.relative_to(root)}",
+        str(HERE / "shared.slurm"),
+    ]
+    print(" ".join(cmd), flush=True)
+    return subprocess.run(cmd, cwd=root).returncode
+
+
 def run_step(args: list[str], root: Path, config: Path) -> int:
     """Execute one step; non-zero on failure."""
     if not args:
@@ -163,6 +198,8 @@ def run_step(args: list[str], root: Path, config: Path) -> int:
         return 0
     if args == [LATENT]:
         return submit_latent(root)
+    if args == [SHARED]:
+        return submit_shared(root)
     if args[0] == ARCHIVE_CONVERTED:
         src = root / "work" / "context_rescaling" / "converted"
         dest = root / converted_copy(args[1])
@@ -179,7 +216,7 @@ def main() -> int:
     ap.add_argument("--config", required=True, type=Path)
     ap.add_argument("--i-confirm-unblinding", action="store_true")
     ap.add_argument("--workers", type=int, default=12)
-    ap.add_argument("--resume-from", type=int, default=1, choices=range(1, 14))
+    ap.add_argument("--resume-from", type=int, default=1, choices=range(1, 15))
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--ingest", action="store_true", help="new sessions delivered (§1.62 B)")
     ap.add_argument("--ingest-stamp", help="date stamp of the converted copy (default today)")

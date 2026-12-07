@@ -43,6 +43,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from experiments.context_rescaling import supp_summaries as sm  # noqa: E402
+from experiments.context_rescaling.fig_model import draw_equations, draw_schematic  # noqa: E402
 from glmhmm import ledger  # noqa: E402
 from glmhmm.config import MM, set_nature_rc  # noqa: E402
 
@@ -417,8 +418,19 @@ def fig_k1(res: Path, out: Path) -> list[str]:
     gates = pd.read_csv(sup / "k1_gates.csv").set_index("metric")
     perm = pd.read_csv(res / "perm_type1.csv")
     n = pd.read_csv(sup / "k1_numbers.csv").set_index("key").value
-    fig = plt.figure(figsize=(183 * MM, 228 * MM))
-    top, bottom = fig.subfigures(2, 1, height_ratios=[1, 0.1])
+    fig = plt.figure(figsize=(183 * MM, 345 * MM))
+    head, top, bottom = fig.subfigures(3, 1, height_ratios=[0.52, 1, 0.1])
+    head.text(
+        0.01,
+        0.985,
+        "The single-state model tested below (as Fig. 1A): structure and formulation",
+        fontsize=7,
+        fontweight="bold",
+        va="top",
+    )
+    gh = head.add_gridspec(2, 1, height_ratios=[1.3, 1.0], hspace=0.12, top=0.92, bottom=0.02)
+    draw_schematic(head.add_subplot(gh[0]))
+    draw_equations(head.add_subplot(gh[1]))
     k1u = dict(top=0.86, bottom=0.38)
     rows = top.subfigures(3, 2, wspace=0.02, hspace=0.03)
 

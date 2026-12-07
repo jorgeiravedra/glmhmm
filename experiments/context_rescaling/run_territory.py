@@ -1,0 +1,212 @@
+"""Territory gain and reshaping, one animal per task (DECISIONS §1.77).
+
+    python experiments/context_rescaling/run_territory.py --config <cfg> --animal R157
+    python experiments/context_rescaling/run_territory.py --config <cfg> --animal R157 \\
+        --sim gain:0
+
+Real runs drop sham post sessions unless ``--unblind`` (run_unblind.py only).
+Recovery (``--sim <scenario>:<seed>``) replaces the included populations'
+signals by the M0 fit plus phase-randomised residuals and a planted
+territory effect, re-residualised on the drift basis.
+
+Recording ranks come from ``work/context_rescaling/session_times.csv``
+(run_session_times.py); a session without a time is an error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from experiments.context_rescaling.convert import POPULATIONS
+from experiments.context_rescaling.design import DesignSpec
+from experiments.context_rescaling.latent import drift_design, residualise
+from experiments.context_rescaling.run_shared import load_sessions
+from experiments.context_rescaling.simulate import phase_randomise
+from experiments.context_rescaling.territory import (
+    TPopPhase,
+    TSession,
+    lodo_ladder,
+    m0_fit,
+    null_labels,
+    territory_gain,
+)
+from glmhmm import ledger
+
+SIM_ANIMALS = ("R157", "L178", "m3752")  # §1.4 recovery mice
+CONV_FILES = ("sessions.csv", "neural.pkl", "features.pkl", "labels.pkl")  # ledger inputs
+SCENARIOS = ("none", "gain", "reshape", "loss", "time")
+GAMMA_N = 0.30
+RESHAPE_SD = 0.30
+TIME_SLOPE = -0.05  # fractional change of the drive per rank
+N_NULL = 20
+
+
+def to_tsessions(sessions, rows: pd.DataFrame, times: pd.DataFrame) -> list[TSession]:
+    """Attach territory, partner and centred recording rank to loaded sessions."""
+    k = ["animal", "phase", "day", "territory", "partner"]
+    meta = rows.merge(times[[*k, "rank"]], on=k, how="left").set_index("key")
+    if meta["rank"].isna().any():
+        raise ValueError(f"no recording time for {list(meta.index[meta['rank'].isna()])}")
+    out = []
+    for s in sessions:
+        m = meta.loc[s.key]
+        t = 0.5 if m.territory == "home" else -0.5
+        out.append(
+            TSession(s.key, s.phase, s.day, m.partner, t, float(m["rank"]) - 3.5, s.X, s.Y, s.B)
+        )
+    return out
+
+
+def pop_phase(sessions: list[TSession], q: int, phase: str) -> TPopPhase | None:
+    """Sessions of population ``q`` in ``phase`` grouped by day (None if < 2 days)."""
+    days: dict[int, list[TSession]] = {}
+    for s in sessions:
+        if s.phase == phase and s.present(q):
+            days.setdefault(s.day, []).append(s)
+    return TPopPhase(q, days) if len(days) >= 2 else None
+
+
+def without_rank(sessions: list[TSession]) -> list[TSession]:
+    """Copies with r = 0 (r·h0 becomes a dead column): the no-time sensitivity."""
+    return [TSession(s.key, s.phase, s.day, s.partner, s.t, 0.0, s.X, s.Y, s.B) for s in sessions]
+
+
+def simulate(
+    sessions: list[TSession], pops: list[int], scenario: str, seed: int, aidx: int, fs: float
+) -> list[TSession]:
+    """Sessions with Y[:, q] of ``pops`` replaced by the §1.77 recovery simulation."""
+    Ynew = {s.key: s.Y.copy() for s in sessions}
+    for pi, ph in enumerate(("pre", "post")):
+        for q in pops:
+            pp = pop_phase(sessions, q, ph)
+            if pp is None:
+                continue
+            _, m0 = m0_fit(pp, sorted(pp.days))
+            ses = [s for d in sorted(pp.days) for s in pp.days[d]]
+            B = ses[0].B
+            rng = np.random.default_rng([seed, aidx, 177, pi, q])
+            delta = np.zeros(int(B.sum()))
+            if scenario == "reshape":
+                w0 = m0.w[B]
+                delta = rng.normal(size=w0.size)
+                delta -= (delta @ w0) / (w0 @ w0) * w0
+                xd = np.concatenate([s.X[:, B] @ delta for s in ses])
+                h = np.concatenate([s.X[:, B] @ w0 for s in ses])
+                delta *= RESHAPE_SD * h.std() / xd.std()
+            gamma = {"gain": GAMMA_N, "loss": GAMMA_N if ph == "pre" else 0.0}.get(scenario, 0.0)
+            slope = TIME_SLOPE if scenario == "time" else 0.0
+            for k, s in enumerate(ses):
+                r = np.random.default_rng([seed, aidx, 177, pi, q, k])
+                base = m0.c + s.X @ m0.w
+                eps = phase_randomise(s.Y[:, q] - base, r)
+                h = s.X[:, B] @ m0.w[B]
+                y = base + h * (gamma * s.t + slope * s.r) + s.t * (s.X[:, B] @ delta) + eps
+                Ynew[s.key][:, q] = residualise(y[:, None], drift_design(len(y), fs))[:, 0]
+    return [
+        TSession(s.key, s.phase, s.day, s.partner, s.t, s.r, s.X, Ynew[s.key], s.B)
+        for s in sessions
+    ]
+
+
+def analyse(sessions: list[TSession], pops: list[int], n_null: int, seed: int) -> pd.DataFrame:
+    """Ladder, label-swap null and territory gain for every included population."""
+    rows = []
+    norank = without_rank(sessions)
+    for ph in ("pre", "post"):
+        ses_ph = [s for s in sessions if s.phase == ph]
+        if not ses_ph:
+            continue
+        labels = null_labels(ses_ph, np.random.default_rng([seed, 177, 20, len(ph)]), n_null)
+        for q in pops:
+            pp = pop_phase(sessions, q, ph)
+            if pp is None:
+                continue
+            r2 = lodo_ladder(pp)
+            row = {"population": POPULATIONS[q], "phase": ph, "n_days": len(pp.days)}
+            row |= {f"r2_{k}": v for k, v in r2.items()}
+            row["d_gamma"], row["d_delta"] = r2["t1"] - r2["t0"], r2["t2"] - r2["t1"]
+            for i, lab in enumerate(labels):
+                lab_q = {s.key: lab[s.key] for d in pp.days.values() for s in d}
+                n = lodo_ladder(pp, ("t0", "t1", "t2"), lab_q)
+                row[f"d_gamma_null_{i:02d}"] = n["t1"] - n["t0"]
+                row[f"d_delta_null_{i:02d}"] = n["t2"] - n["t1"]
+            row |= territory_gain(pp)
+            g = territory_gain(pop_phase(norank, q, ph))
+            row["gamma_n_notime"], row["kappa_notime"] = g["gamma_n"], g["kappa"]
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", required=True, type=Path)
+    ap.add_argument("--animal", required=True)
+    ap.add_argument("--sim", default="", help="<scenario>:<seed> (recovery, §1.77)")
+    ap.add_argument("--nulls", type=int, default=N_NULL)
+    ap.add_argument("--unblind", action="store_true", help="include sham post (unblinding)")
+    a = ap.parse_args()
+    cfg = json.loads(a.config.read_text())
+    root = Path(cfg["project_root"])
+    conv = root / cfg["output_dir"]
+    res = root / "results" / "context_rescaling"
+    times_csv = root / "work" / "context_rescaling" / "session_times.csv"
+    scenario, seed = (a.sim.split(":")[0], int(a.sim.split(":")[1])) if a.sim else ("", 0)
+    if scenario and scenario not in SCENARIOS:
+        raise ValueError(f"unknown scenario {scenario!r}")
+    if scenario and a.animal not in SIM_ANIMALS:
+        raise ValueError(f"recovery uses {SIM_ANIMALS}")
+    sub = "sim" if scenario else ("real_unblind" if a.unblind else "real")
+    tag = f"{scenario}_{seed}_{a.animal}" if scenario else a.animal
+    out = res / "territory" / sub / f"{tag}.csv"
+    with ledger.Run(
+        root,
+        "cr_territory",
+        params={"animal": a.animal, "sim": a.sim, "nulls": a.nulls, "unblind": a.unblind},
+        config={
+            "section": "1.77",
+            "gamma_n": GAMMA_N,
+            "reshape_sd": RESHAPE_SD,
+            "time_slope": TIME_SLOPE,
+            "variant": "drift",
+        },
+        seed=seed,
+        data=[conv / f for f in CONV_FILES] + [res / "per_population.csv", times_csv],
+        output=out,
+        experiment=cfg["experiment"],
+        hash_cache=root / "work" / "hashes",
+    ) as run:
+        ses = pd.read_csv(conv / "sessions.csv")
+        ses = ses[(ses.status == "ok") & ses.labels_valid.astype(bool) & (ses.animal == a.animal)]
+        if not a.unblind:
+            ses = ses[~((ses.group == "sham") & (ses.phase == "post"))]
+        inc = pd.read_csv(res / "per_population.csv")
+        inc = inc[(inc.animal == a.animal) & inc.included.fillna(False).astype(bool)]
+        pops = sorted(POPULATIONS.index(p) for p in inc.population)
+        spec = DesignSpec()
+        sessions = to_tsessions(load_sessions(conv, ses, spec), ses, pd.read_csv(times_csv))
+        if scenario:
+            sessions = simulate(
+                sessions, pops, scenario, seed, SIM_ANIMALS.index(a.animal), spec.fs
+            )
+        df = analyse(sessions, pops, a.nulls, seed)
+        df.insert(0, "animal", a.animal)
+        df.insert(1, "group", ses.group.iloc[0])
+        df.insert(2, "sim", a.sim)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        df.to_csv(out, index=False)
+        run.metrics.update(n_populations=len(pops), n_rows=len(df))
+    cols = "^(population|phase|r2_t|d_gamma$|d_delta$|gamma_n|kappa$)"
+    print(df.filter(regex=cols).round(4).to_string())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

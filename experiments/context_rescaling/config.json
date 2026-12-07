@@ -5,7 +5,7 @@
  "inputs": {
   "traces": "traces/processed_signals_zscoredSignal_batchDate26June.mat",
   "index": "traces/indexing_batchDate26June.mat",
-  "clusters": "clusters/24Aug00_00_dyads_filtered_clusters_v2026Aug_additions.mat",
+  "clusters": "clusters/24Aug00_00_dyads_filtered_clusters_v2026_DHED_day1_additions.mat",
   "features_dir": "features"
  },
  "cohort": {
@@ -14,5 +14,6 @@
   "testosterone": ["m3915", "m3975"]
  },
  "output_dir": "work/context_rescaling/converted",
- "convert": {"min_votes": 10, "max_excess": 5, "reference_channel": "gcamp"}
+ "convert": {"min_votes": 10, "max_excess": 5, "reference_channel": "gcamp", "trim_leading_excess": true},
+ "post_only": {"gdx": ["B66", "L66", "R66"], "sham": ["L89", "R189", "R289"]}
 }

@@ -29,12 +29,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.patches import FancyBboxPatch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from experiments.context_rescaling.convert import POPULATIONS  # noqa: E402
+from experiments.context_rescaling.fig_model import draw_equations, draw_schematic  # noqa: E402
 from glmhmm.config import MM, set_nature_rc  # noqa: E402
 
 COHORT_ORDER = ("gdx", "sham", "testosterone")
@@ -56,56 +56,6 @@ def jitter(n: int, seed: int, width: float = 0.12) -> np.ndarray:
 
 
 # ------------------------------------------------------------------ panels --
-
-
-def panel_schematic(ax) -> None:
-    ax.set_axis_off()
-    ax.set_xlim(0, 1)
-    ax.set_ylim(0, 1)
-    boxes = [
-        (0.00, 0.62, 0.30, "Kinematic\n22 features\n\u22121 to +2 s", "0.92"),
-        (
-            0.35,
-            0.62,
-            0.30,
-            "Superclusters\nlevel + onset\n\u22120.5 to +1.5 s",
-            "0.92",
-        ),
-        (0.70, 0.62, 0.30, "Territory\nnest distance\n+ home vs away", "0.92"),
-    ]
-    for x, y, w, txt, fc in boxes:
-        ax.add_patch(
-            FancyBboxPatch((x, y), w, 0.30, boxstyle="round,pad=0.01", fc=fc, ec="0.4", lw=0.5)
-        )
-        ax.text(x + w / 2, y + 0.15, txt, ha="center", va="center", fontsize=5)
-    ax.annotate(
-        "", (0.5, 0.42), (0.5, 0.60), arrowprops=dict(arrowstyle="->", lw=0.6, color="0.3")
-    )
-    ax.text(
-        0.5,
-        0.35,
-        "Ridge per population (22) and phase\nheld-out R², leave-one-day-out",
-        ha="center",
-        va="center",
-        fontsize=5.5,
-    )
-    # timeline
-    for i, x in enumerate((0.05, 0.17, 0.29)):
-        ax.add_patch(plt.Rectangle((x, 0.05), 0.10, 0.10, fc="0.75", ec="none"))
-        ax.text(x + 0.05, 0.10, f"d{i + 1}", ha="center", va="center", fontsize=5)
-    for i, x in enumerate((0.61, 0.73, 0.85)):
-        ax.add_patch(plt.Rectangle((x, 0.05), 0.10, 0.10, fc="#F2C9A8", ec="none"))
-        ax.text(x + 0.05, 0.10, f"d{i + 1}", ha="center", va="center", fontsize=5)
-    ax.text(0.22, 0.19, "Pre (intact)", ha="center", fontsize=5.5)
-    ax.text(0.78, 0.19, "Post", ha="center", fontsize=5.5)
-    ax.text(0.505, 0.10, "GDX /\nsham", ha="center", va="center", fontsize=5)
-    ax.annotate(
-        "",
-        (0.66, 0.02),
-        (0.22, 0.02),
-        arrowprops=dict(arrowstyle="->", lw=0.5, color="0.3", connectionstyle="arc3,rad=0.25"),
-    )
-    ax.text(0.44, -0.07, "pre filters scored on post days", ha="center", fontsize=5)
 
 
 def panel_r2_heatmap(ax, cax, per: pd.DataFrame, animals: list[str], groups: dict) -> None:
@@ -328,17 +278,20 @@ def main() -> int:
     animals = [a for g in COHORT_ORDER for a in sorted(per_an.animal[per_an.group == g])]
 
     set_nature_rc()
-    fig = plt.figure(figsize=(174 * MM, 225 * MM))
-    gs = fig.add_gridspec(5, 1, height_ratios=[1.0, 1.05, 1.0, 1.0, 1.0], hspace=0.85)
-    r1 = gs[0].subgridspec(1, 3, width_ratios=[0.8, 1.35, 0.03], wspace=0.3)
+    fig = plt.figure(figsize=(174 * MM, 345 * MM))
+    outer = fig.add_gridspec(2, 1, height_ratios=[2.3, 5.05], hspace=0.07, top=0.975, bottom=0.03)
+    g0 = outer[0].subgridspec(2, 1, height_ratios=[1.3, 1.0], hspace=0.12)
+    gs = outer[1].subgridspec(5, 1, height_ratios=[1.0, 1.05, 1.0, 1.0, 1.0], hspace=0.85)
+    r1 = gs[0].subgridspec(1, 3, width_ratios=[0.15, 1.6, 0.03], wspace=0.05)
     r2 = gs[1].subgridspec(1, 3, width_ratios=[1.9, 0.62, 0.62], wspace=0.45)
     r3 = gs[2].subgridspec(1, 3, width_ratios=[1, 1.2, 1], wspace=0.55)
     r4 = gs[3].subgridspec(1, 4, width_ratios=[1.5, 1, 1, 1], wspace=0.6)
     r5 = gs[4].subgridspec(1, 4, width_ratios=[1, 1, 1, 1], wspace=0.75)
 
-    ax = fig.add_subplot(r1[0])
-    panel_schematic(ax)
-    panel(ax, "A", -0.02, 1.12)
+    ax = fig.add_subplot(g0[0])
+    draw_schematic(ax)
+    panel(ax, "A", -0.03, 1.08)
+    draw_equations(fig.add_subplot(g0[1]))
     ax = fig.add_subplot(r1[1])
     panel_r2_heatmap(ax, fig.add_subplot(r1[2]), per, animals, groups)
     panel(ax, "B", -0.16, 1.12)

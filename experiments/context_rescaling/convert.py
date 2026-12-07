@@ -197,6 +197,24 @@ def _placements(
     return hits
 
 
+def _near_anchors(
+    slots: Sequence[tuple[SessionId, int | None]], anchors: Mapping[SessionId, int]
+) -> list[tuple[SessionId, int | None]] | None:
+    """``slots`` without anchored sessions stored far from the run's other anchors.
+
+    "Far" is more than ``len(slots)`` blocks from the median anchored block.
+    None unless at least one anchor is dropped and at least one stays.
+    """
+    blocks = [anchors[sid] for sid, _ in slots if sid in anchors]
+    if len(blocks) < 2:
+        return None
+    mid = float(np.median(blocks))
+    far = {sid for sid, _ in slots if sid in anchors and abs(anchors[sid] - mid) > len(slots)}
+    if not far or len(far) == len(blocks):
+        return None
+    return [(sid, e) for sid, e in slots if sid not in far]
+
+
 def identify_blocks(
     lengths: np.ndarray,
     runs: Mapping[tuple[str, str], Sequence[tuple[SessionId, int | None]]],
@@ -220,6 +238,9 @@ def identify_blocks(
 
     ``inplace``  the whole run is contiguous; anchored sessions sit at
                  their anchor, unanchored ones fit their expected length;
+    ``bracketed`` as ``inplace``, but sessions anchored far from the run's
+                 other anchors (recomputed and appended elsewhere) are left
+                 out of the contiguous sequence (DECISIONS §1.76);
     ``compact``  anchored sessions were stored elsewhere (recomputed and
                  appended); the unanchored ones are contiguous on their own.
     """
@@ -232,7 +253,12 @@ def identify_blocks(
         if not todo:
             continue
         placed = None
-        for mode, seq in (("inplace", list(slots)), ("compact", todo)):
+        modes: list[tuple[str, list]] = [("inplace", list(slots))]
+        near = _near_anchors(slots, anchors)
+        if near is not None:
+            modes.append(("bracketed", near))
+        modes.append(("compact", todo))
+        for mode, seq in modes:
             hits = _placements(L, seq, anchors, anchored_blocks, max_excess)
             if len(hits) == 1:
                 placed = (mode, hits[0], seq)
@@ -339,9 +365,16 @@ def convert(  # noqa: C901 -- one linear pipeline; the steps are commented
     max_excess: int = 5,
     reference_channel: str = "gcamp",
     affine_tol: float = 1e-8,
+    trim_leading_excess: bool = False,
     log: Callable[[str], None] | None = None,
 ) -> Conversion:
     """Run the conversion for ``cohort`` ({post condition: [mice]}; pre is ``intact``).
+
+    ``trim_leading_excess`` (DECISIONS §1.78): a feature block (and its label
+    vector) longer than the index's behaviour window by at most
+    ``max_excess`` frames is aligned by dropping its first frames (Mae: the
+    extra frames are at the start of the recording); otherwise the session
+    is excluded with a length-mismatch status.
 
     Peak memory is two feature columns (2 x 8 B x rows, ~0.35 GB for the
     current file) plus the converted output (~2 GB for 430 sessions).
@@ -534,8 +567,11 @@ def convert(  # noqa: C901 -- one linear pipeline; the steps are commented
                 else:
                     w = int(e["stop_behv"] - e["start_behv"] + 1)
                     wn = int(e["stop_npm"] - e["start_npm"] + 1)
-                    row.update(window_behv=w, window_npm=wn)
-                    if row["block_len"] != w:
+                    row.update(window_behv=w, window_npm=wn, trimmed_start=0)
+                    excess = row["block_len"] - w
+                    if trim_leading_excess and 0 < excess <= max_excess:
+                        row["trimmed_start"] = excess
+                    elif excess != 0:
                         status = f"block length {row['block_len']} != window {w}"
                     elif not 0.9 < w / wn < 1.1 or e["ref"].size != wn:
                         status = f"implausible windows (behv {w}, npm {wn})"
@@ -563,11 +599,13 @@ def convert(  # noqa: C901 -- one linear pipeline; the steps are commented
                     Y[:, q] = tr[nidx]
                 lab_arr = np.full(nidx.size, np.nan)
                 lp = f"{mouse}/{label_group(cond)}/{day}/{terr}/{partner}/sorted"
-                labels_ok = label_len.get(sid) == row["window_behv"]
+                k0 = row["trimmed_start"]
+                labels_ok = label_len.get(sid) in (row["window_behv"], row["window_behv"] + k0)
                 if labels_ok:
-                    lab_arr = _vec(lab[lp])[frow]
+                    lv = _vec(lab[lp])
+                    lab_arr = lv[len(lv) - row["window_behv"] :][frow]
                 neural[key] = pd.DataFrame(Y, columns=list(POPULATIONS))
-                feats[key] = pd.DataFrame(raw_blocks[sid][frow], columns=base)
+                feats[key] = pd.DataFrame(raw_blocks[sid][k0:][frow], columns=base)
                 labels[key] = lab_arr
                 row.update(
                     n_frames=int(nidx.size),
