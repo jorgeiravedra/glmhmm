@@ -85,8 +85,11 @@ def _k1_value(df: pd.DataFrame, col: str) -> float:
     return float(k1[col].iloc[0])
 
 
-def r1_gate(best: pd.DataFrame) -> pd.DataFrame:
-    """Per seed: C1(K) = E2 free - shared; selected if C1(K=2 or 3) > max shifted C1(K=2)."""
+def r1_gate(best: pd.DataFrame, ks: tuple[int, ...] = (2, 3)) -> pd.DataFrame:
+    """Per seed: C1(K) = E2 free - shared; selected if C1(K in ``ks``) > max shifted C1(K=2).
+
+    ``ks=(2,)`` for R2s (§1.64), which fits K = 2 only.
+    """
     rows = []
     for sim, g in best.groupby("sim"):
         real = g[g["shift"] < 0]
@@ -120,8 +123,8 @@ def r1_gate(best: pd.DataFrame) -> pd.DataFrame:
                 n_shifts=len(null),
                 # undetermined (None) if the null or a C1 is missing: never a silent pass
                 selected=None
-                if np.isnan(thr) or np.isnan(c1[2]) or np.isnan(c1[3])
-                else bool(c1[2] > thr or c1[3] > thr),
+                if np.isnan(thr) or any(np.isnan(c1[k]) for k in ks)
+                else bool(any(c1[k] > thr for k in ks)),
                 e2_alone_picks_K_gt_1=bool(max(e2(real, 2, "free"), e2(real, 3, "free")) > k1),
             )
         )
@@ -463,6 +466,9 @@ def main() -> int:
             "pass": {
                 "r1": "selected <= 1 of 10",
                 "r2": "selected >= 8 of 10",
+                "r2s": "C1(K=2) > max of 20 shifted C1(K=2), >= 8 of 10 (§1.64)",
+                "r2c": "C1(K=2) > max of 20 shifted C1(K=2), >= 8 of 10 (§1.66)",
+                "r2z": "C1(K=2) > max of 20 shifted C1(K=2), <= 1 of 10 (§1.66)",
                 "r3": "G1 dpi > max twin, G2 Mb-Ma(K=2) <= max twin, each >= 8 of 10",
                 "r4": "G1 |dpi| <= max twin, G2 Mb-Ma(K=2) <= max twin, each >= 8 of 10",
                 "r5": "|dpi| <= max |twin (r3n) dpi|, >= 8 of 10 per kind",
@@ -548,7 +554,7 @@ def main() -> int:
             print(verdict)
             run.metrics.update(verdict)
         elif a.set != "real":
-            gate = r1_gate(best)
+            gate = r1_gate(best, (2,) if a.set in ("r2s", "r2c", "r2z") else (2, 3))
             gate.to_csv(res / f"latent_{name}_gate.csv", index=False)
             print(gate.round(4).to_string(index=False))
             run.metrics.update(

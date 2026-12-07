@@ -571,3 +571,29 @@ def test_r5_weights_gain_and_reshape() -> None:
 
     with pytest.raises(ValueError):
         rf.r5_weights(model, "reshape", ["a", "b", "c", "d"], groups)
+
+
+def test_scaled_state_weights_shrinks_only_state_differences() -> None:
+    """§1.64: W_k -> mean + c (W_k - mean); intercepts and other fields untouched."""
+    from experiments.context_rescaling.run_latent_fit import scaled_state_weights
+
+    rng = np.random.default_rng(0)
+    W = rng.normal(size=(2, 3, 4))
+    model = {"W": W, "W_animal": {"a": W + 1.0}, "b": np.ones((2, 3)), "A": np.eye(2)}
+    out = scaled_state_weights(model, 0.5)
+    assert np.allclose(out["W"][0] - out["W"][1], 0.5 * (W[0] - W[1]))
+    assert np.allclose(out["W"].mean(0), W.mean(0))
+    assert np.allclose(out["W_animal"]["a"].mean(0), (W + 1.0).mean(0))
+    assert out["b"] is model["b"] and out["A"] is model["A"] and model["W"] is W
+
+
+def test_r2_scales_level_only_null_has_identical_filters() -> None:
+    """§1.66: R2z (c = 0) makes every animal's state filters identical; scales are ordered."""
+    from experiments.context_rescaling.run_latent_fit import R2_SCALES, scaled_state_weights
+
+    assert R2_SCALES["r2z"] == 0.0 < R2_SCALES["r2s"] < R2_SCALES["r2c"] < 1.0
+    rng = np.random.default_rng(1)
+    W = rng.normal(size=(2, 3, 4))
+    out = scaled_state_weights({"W": W, "W_animal": {"a": 2 * W}}, R2_SCALES["r2z"])
+    assert np.allclose(out["W_animal"]["a"][0], out["W_animal"]["a"][1])
+    assert np.allclose(out["W"][0], W.mean(0))

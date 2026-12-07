@@ -34,6 +34,11 @@ One fit = one (held-out set, K, variant, model, restart):
   R1; post residual cross-population covariance scaled by 0.5 (twin: 1);
   Y drift-residualised.
 
+- ``--sim r2s:s`` / ``r2c:s`` / ``r2z:s``: the R2 truth with state-specific
+  filter differences scaled by ``R2_SCALES[kind]`` around the state mean
+  (intercepts, noise and transitions unchanged). R2s (§1.64, c = 0.63) and
+  R2c (§1.66, c = 0.785) are positive controls aimed at the real C1; R2z
+  (§1.66, c = 0) is the level-only null.
 - ``--sim r5g:s`` / ``r5r:s``: R5 (§1.54). As R3n (occupancy 0.3 in both
   phases, the same random draws), but post emission weights are halved
   (r5g) or reshaped (r5r: each kinematic/territory feature's basis weights
@@ -239,6 +244,25 @@ def simulate_r3(
 
 
 R5_GAIN = 0.5
+R2_SCALES = {
+    "r2s": 0.63,  # §1.64: sqrt(real C1 0.00069 / R2 C1 0.00174)
+    "r2c": 0.785,  # §1.66: two-point fit C1 = -0.0010 + 0.0027 c^2 (§1.65)
+    "r2z": 0.0,  # §1.66: states differ in level only
+}
+
+
+def scaled_state_weights(model: dict, c: float) -> dict:
+    """Copy of a truth bundle with W_k -> mean_k W + c (W_k - mean_k W) (§1.64)."""
+
+    def f(W):
+        W = np.asarray(W, float)
+        m = W.mean(axis=0, keepdims=True)
+        return m + c * (W - m)
+
+    out = dict(model)
+    out["W"] = f(model["W"])
+    out["W_animal"] = {a: f(v) for a, v in model["W_animal"].items()}
+    return out
 
 
 def r5_weights(model: dict, kind: str, names, groups) -> dict:
@@ -314,11 +338,13 @@ def apply_sim(
     if kind in ("r4", "r4n"):
         simulate_r4(ss, int(seed), alpha, tau, R4_RHO if kind == "r4" else 1.0, fs)
         return None, None
-    if kind not in ("r2", "r3", "r3n", "r5g", "r5r"):
+    if kind not in ("r2", *R2_SCALES, "r3", "r3n", "r5g", "r5r"):
         raise ValueError(f"unknown simulation {kind!r}")
     with open(root / TRUTH_R2, "rb") as f:
         truth = pickle.load(f)
-    if kind == "r2":
+    if kind in R2_SCALES:  # §1.64, §1.66
+        truth = truth | {"model": scaled_state_weights(truth["model"], R2_SCALES[kind])}
+    if kind in ("r2", *R2_SCALES):
         return simulate_r2(ss, truth, int(seed)), truth
     post = R3_POST_OCC if kind == "r3" else R3_PRE_OCC
     pw = {"r5g": "gain", "r5r": "reshape"}.get(kind, "")
@@ -382,7 +408,13 @@ def r2_recovery(m: SwitchingGLM, test: SessionSet, z: np.ndarray, truth: dict) -
         fd.append((Wf[0] - Wf[1]).ravel())
         td.append((Wt[0] - Wt[1]).ravel())
     corr = lambda u, v: float(np.corrcoef(np.concatenate(u), np.concatenate(v))[0, 1])  # noqa: E731
-    return dict(state_acc=max(acc), filter_corr=corr(fw, tw), diff_corr=corr(fd, td))
+    # R2z (c = 0) plants no state difference: its correlation is undefined
+    no_diff = not np.any(np.concatenate(td))
+    return dict(
+        state_acc=max(acc),
+        filter_corr=corr(fw, tw),
+        diff_corr=float("nan") if no_diff else corr(fd, td),
+    )
 
 
 def e3_ll(m: SwitchingGLM, ss: SessionSet) -> np.ndarray:
@@ -538,7 +570,7 @@ def main() -> int:
     root = Path(cfg["project_root"])
     conv = root / cfg["output_dir"]
     data = [conv / "neural.pkl", conv / "features.pkl", conv / "labels.pkl"]
-    if a.sim.split(":")[0] in ("r2", "r3", "r3n", "r5g", "r5r"):
+    if a.sim.split(":")[0] in ("r2", *R2_SCALES, "r3", "r3n", "r5g", "r5r"):
         data.append(root / TRUTH_R2)
     tag = tag_of(a)
     out_json = root / "results" / "context_rescaling" / "latent_fits" / f"{tag}.json"
