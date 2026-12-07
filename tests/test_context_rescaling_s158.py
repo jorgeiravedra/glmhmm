@@ -91,3 +91,55 @@ def test_shared_fit_means_and_q2_null() -> None:
     assert obs > n1.max()
     c = cb.calibrate(1.0, np.array([0.0, 0.5, 1.0]))
     assert c["Q2c"] == pytest.approx(0.5) and c["Q2c_z"] == pytest.approx(1.0)
+
+
+def test_day_variable_null_mean_tracks_day_filters() -> None:
+    """§1.62 C: with planted day deviations, the day-variable mean leaves smaller residuals."""
+    rng = np.random.default_rng(9)
+    w = rng.normal(size=5)
+    X, Y, day_of = {}, {}, {}
+    for ph in ("pre", "post"):
+        for d in (1, 2, 3):
+            Xd = rng.normal(size=(1500, 5))
+            wd = w + 0.6 * rng.normal(size=5)  # a real day-to-day change
+            k = f"{ph}{d}"
+            X[k], day_of[k] = Xd, (ph, d)
+            Y[k] = 0.1 + Xd @ wd + 0.5 * rng.normal(size=1500)
+    stat = cb.shared_fit_means(X, Y, day_of)
+    dv = cb.shared_fit_means(X, Y, day_of, day_var=True)
+    r_stat = np.concatenate([Y[k] - stat[k] for k in Y]).var()
+    r_dv = np.concatenate([Y[k] - dv[k] for k in Y]).var()
+    # the penalty is chosen leave-one-day-out, so day differences raise it and the
+    # single-day deviations are shrunk: the day-variable mean helps, but only in part
+    assert 0.25 < r_dv < 0.7 * r_stat
+    null = cb.q2_null(X, {k: v[:, None] for k, v in Y.items()}, day_of, [0], 3, [1], day_var=True)
+    assert null.shape == (3,) and np.isfinite(null).all()
+
+
+def test_day_weights_plant_on_day_variable_truth() -> None:
+    from types import SimpleNamespace
+
+    from experiments.context_rescaling import run_recovery as rr
+
+    truth = {0: SimpleNamespace(w=np.ones(4))}
+    dev = {0: {1: np.full(4, 0.1), 2: np.full(4, -0.2), 3: np.full(4, 0.3)}}
+    day_of = {f"{p}{d}": (p, d) for p in ("pre", "post") for d in (1, 2, 3)}
+    names = [f"f|b{i}" for i in range(4)]
+    groups = np.array(["kinematic"] * 4)
+    for scen, scale in (("none", 1.0), ("gain", 0.5)):
+        out = rr.day_weights(
+            truth,
+            dev,
+            day_of,
+            list(day_of),
+            scen,
+            rr.Plant(),
+            names,
+            groups,
+            None,
+            np.random.default_rng(0),
+        )
+        assert np.allclose(out["pre2"][0], 0.8)  # pre: truth + its own day deviation
+        post = sorted(round(float(out[f"post{d}"][0][0]) / scale, 6) for d in (1, 2, 3))
+        devs = sorted({round(1 + s * v, 6) for v in (0.1, -0.2, 0.3) for s in (1, -1)})
+        assert all(v in devs for v in post)  # post: plant(truth ± a permuted pre deviation)

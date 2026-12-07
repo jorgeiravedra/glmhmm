@@ -22,6 +22,13 @@ outputs recovery_drift.csv and recovery_drift_summary.csv.
 ``--animals``/``--scenarios`` subsets writes one part file under
 ``recovery_parts/``; ``--merge NAME`` joins the parts into
 ``recovery_<NAME><tag>.csv`` and its summary.
+
+§1.62 C: ``--day-var`` plants day-to-day filter variability. Pre day d uses
+truth + δ_d (δ_d = the real pre day's single-day fit minus the truth, at the
+truth's penalty); post day d uses the plant applied to truth + s · δ_π(d)
+(random permutation π of the pre days, random sign s, per population). With
+``--q2-null``, Q2c is then computed with both the stationary null and the
+day-variable null (columns with suffix ``_dv``).
 """
 
 from __future__ import annotations
@@ -57,7 +64,12 @@ from experiments.context_rescaling.simulate import (  # noqa: E402
     simulate_phase,
     zscore_days,
 )
-from experiments.context_rescaling.suffstats import fit_nested, session_stats, total  # noqa: E402
+from experiments.context_rescaling.suffstats import (  # noqa: E402
+    fit,
+    fit_nested,
+    session_stats,
+    total,
+)
 from glmhmm import ledger  # noqa: E402
 
 Q = len(POPULATIONS)
@@ -89,7 +101,7 @@ def setup_animal(animal, ses, neural, feats, labels, affine, spec):
     pre_keys = [k for k in X if day_of[k][0] == "pre"]
     post_keys = [k for k in X if day_of[k][0] == "post"]
     st = {k: session_stats(X[k], Ypre[k]) for k in pre_keys}
-    truth = {}
+    truth, dev = {}, {}
     for q in range(Q):
         days: dict[int, list] = {}
         for k in pre_keys:
@@ -98,6 +110,8 @@ def setup_animal(animal, ses, neural, feats, labels, affine, spec):
                 days.setdefault(day_of[k][1], []).append(s)
         if len(days) >= 2:
             truth[q] = fit_nested([total(v) for v in days.values()])
+            m = truth[q]
+            dev[q] = {d: fit(total(v), m.alpha).w - m.w for d, v in days.items()}
     resid = {}
     for k in pre_keys:
         R = np.full_like(Ypre[k], np.nan)
@@ -107,11 +121,41 @@ def setup_animal(animal, ses, neural, feats, labels, affine, spec):
     rng = np.random.default_rng(12345)
     for k in post_keys:  # post noise: a random pre session's residual, resized
         resid[k] = np.resize(resid[pre_keys[int(rng.integers(len(pre_keys)))]], (len(X[k]), Q))
-    return X, day_of, names, groups, truth, resid, pre_keys, post_keys
+    return X, day_of, names, groups, truth, resid, pre_keys, post_keys, dev
+
+
+def day_weights(truth, dev, day_of, keys, scen, plant, names, groups, spec, rng) -> dict:
+    """Per-session weights with day-to-day variability (§1.62 C)."""
+    out: dict[str, dict] = {k: {} for k in keys}
+    post_days = sorted({day_of[k][1] for k in keys if day_of[k][0] == "post"})
+    for q, m in truth.items():
+        pre_days = sorted(dev[q])
+        perm = rng.permutation(pre_days)
+        sign = rng.choice([-1.0, 1.0], size=len(post_days))
+        for k in keys:
+            ph, d = day_of[k]
+            if ph == "pre":
+                out[k][q] = m.w + dev[q].get(d, 0.0)
+            else:
+                j = post_days.index(d)
+                w = m.w + sign[j] * dev[q][perm[j % len(perm)]]
+                out[k][q] = planted_weights(w, names, groups, scen, plant, spec)
+    return out
 
 
 def score(
-    animal, X, day_of, names, groups, truth, Y, spec, variant="primary", q2_reps=0, seed=(0,)
+    animal,
+    X,
+    day_of,
+    names,
+    groups,
+    truth,
+    Y,
+    spec,
+    variant="primary",
+    q2_reps=0,
+    seed=(0,),
+    day_var=False,
 ) -> dict:
     """Run the real per-population metrics and per-animal pooling on simulated Y.
 
@@ -145,6 +189,10 @@ def score(
         pops = df[df.included & df.r2_post.notna()].q.astype(int).tolist()
         null = q2_null(Xt, Yt, day_of, pops, q2_reps, list(seed))
         out.update(calibrate(out["Q2_reshape_ll"], null))
+        if day_var:  # §1.62 C: the day-variable null as well
+            null = q2_null(Xt, Yt, day_of, pops, q2_reps, [*seed, 1], day_var=True)
+            cal = calibrate(out["Q2_reshape_ll"], null)
+            out.update({f"{k}_dv": v for k, v in cal.items()})
     return out
 
 
@@ -167,6 +215,7 @@ def main() -> int:
     ap.add_argument("--q2-null", type=int, default=0, help="§1.58 B replicates per run")
     ap.add_argument("--part", help="write one part file under recovery_parts/ (§1.58)")
     ap.add_argument("--merge", help="join the parts of this name and summarise")
+    ap.add_argument("--day-var", action="store_true", help="day-variable truths (§1.62 C)")
     args = ap.parse_args()
     tag = "" if args.variant == "primary" else f"_{args.variant}"
     cfg = json.loads(args.config.read_text())
@@ -206,6 +255,7 @@ def main() -> int:
             "scenarios": args.scenarios,
             "q2_null": args.q2_null,
             "part": args.part,
+            "day_var": args.day_var,
         },
         config={"spec": spec.__dict__, "plant": plant.__dict__, "scenarios": SCENARIOS},
         seed=0,
@@ -217,7 +267,7 @@ def main() -> int:
         neural, feats, labels, ses, affine = load(conv)
         rows = []
         for animal in args.animals:
-            X, day_of, names, groups, truth, resid, pre_k, post_k = setup_animal(
+            X, day_of, names, groups, truth, resid, pre_k, post_k, dev = setup_animal(
                 animal, ses, neural, feats, labels, affine, spec
             )
             print(f"[{time.time() - t0:6.0f}s] {animal}: truth for {len(truth)} pops", flush=True)
@@ -232,9 +282,33 @@ def main() -> int:
                 post_noise = plant.snr_noise if scen == "snr" else 1.0
                 for seed in range(args.seeds):
                     rng = np.random.default_rng([seed, SCENARIOS.index(scen)])
-                    Y = simulate_phase(Xpre, truth, w_pre, resid, Q, rng, rectify=rect)
+                    sw = None
+                    if args.day_var:
+                        sw = day_weights(
+                            truth,
+                            dev,
+                            day_of,
+                            list(X),
+                            scen,
+                            plant,
+                            names,
+                            groups,
+                            spec,
+                            np.random.default_rng([seed, SCENARIOS.index(scen), 162]),
+                        )
+                    Y = simulate_phase(
+                        Xpre, truth, w_pre, resid, Q, rng, rectify=rect, session_weights=sw
+                    )
                     Y |= simulate_phase(
-                        Xpost, truth, w_post, resid, Q, rng, noise_scale=post_noise, rectify=rect
+                        Xpost,
+                        truth,
+                        w_post,
+                        resid,
+                        Q,
+                        rng,
+                        noise_scale=post_noise,
+                        rectify=rect,
+                        session_weights=sw,
                     )
                     if scen == "snr":  # per-day normalisation, as in the data (§1.17)
                         Y = zscore_days(Y, day_of)
@@ -250,6 +324,7 @@ def main() -> int:
                         args.variant,
                         args.q2_null,
                         (seed, SCENARIOS.index(scen), 158),
+                        args.day_var,
                     )
                     rows.append(dict(animal=animal, scenario=scen, seed=seed, **summ))
                     vals = ", ".join(

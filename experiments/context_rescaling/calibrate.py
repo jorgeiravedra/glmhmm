@@ -15,6 +15,11 @@ animal from its own data:
 4. the animal's null value per replicate is the mean over its populations.
 
 The calibrated measure is Q2c = Q2_obs - mean(null) (mnat per frame).
+
+``day_var=True`` (§1.62 C) adds each phase's day-to-day filter variability
+to the null's mean: session means become the shared fit plus X · δ, with δ
+the session's single-day ridge fit minus its phase's all-day fit (same
+penalty), and residuals are taken about that mean.
 """
 
 from __future__ import annotations
@@ -25,7 +30,7 @@ import numpy as np
 
 from .joint import fit_shared, joint_population, phase, pooled_scale
 from .simulate import phase_randomise
-from .suffstats import ALPHAS, Stats, select_alpha, total
+from .suffstats import ALPHAS, Stats, fit, select_alpha, total
 
 
 def _stats(X: np.ndarray, sx: np.ndarray, xx: np.ndarray, y: np.ndarray) -> Stats:
@@ -46,8 +51,13 @@ def shared_fit_means(
     y: Mapping[str, np.ndarray],
     day_of: Mapping[str, tuple],
     alphas: Sequence[float] = ALPHAS,
+    day_var: bool = False,
 ) -> dict[str, np.ndarray]:
-    """Fitted mean per session under the shared-shape model fit to all days of one population."""
+    """Fitted mean per session under the shared-shape model fit to all days of one population.
+
+    ``day_var`` adds X · δ_(phase, day): the single-day ridge fit minus the
+    phase's all-day fit, at the shared model's penalty (§1.62 C).
+    """
     base = {k: _stats(X[k], X[k].sum(0), X[k].T @ X[k], y[k]) for k in y}
     pre, post = _by_day(base, day_of, "pre"), _by_day(base, day_of, "post")
     alpha = select_alpha(list(pre.values()), alphas)
@@ -56,7 +66,15 @@ def shared_fit_means(
     wz, g, _, _ = fit_shared(P, Q, alpha)
     w = wz / sd
     coef = {"pre": (P.ybar - float(P.mu @ w), w), "post": (Q.ybar - float(Q.mu @ (g * w)), g * w)}
-    return {k: coef[day_of[k][0]][0] + X[k] @ coef[day_of[k][0]][1] for k in y}
+    out = {k: coef[day_of[k][0]][0] + X[k] @ coef[day_of[k][0]][1] for k in y}
+    if day_var:
+        for ph, days in (("pre", pre), ("post", post)):
+            w_all = fit(total(days.values()), alpha).w
+            dev = {d: fit(s, alpha).w - w_all for d, s in days.items()}
+            for k in y:
+                if day_of[k][0] == ph:
+                    out[k] = out[k] + X[k] @ dev[f"day{day_of[k][1]}"]
+    return out
 
 
 def q2_null(
@@ -67,6 +85,7 @@ def q2_null(
     n_rep: int,
     seed: Sequence[int] | int,
     alphas: Sequence[float] = ALPHAS,
+    day_var: bool = False,
 ) -> np.ndarray:
     """(n_rep,) null values of the animal's mean ``q2_ll`` over ``pops`` (§1.58 B).
 
@@ -80,7 +99,7 @@ def q2_null(
     null = np.zeros((n_rep, len(pops)))
     for j, q in enumerate(pops):
         ys = {k: Y[k][:, q] for k in Y if np.isfinite(Y[k][:, q]).all()}
-        mean = shared_fit_means(X, ys, day_of, alphas)
+        mean = shared_fit_means(X, ys, day_of, alphas, day_var)
         resid = {k: ys[k] - mean[k] for k in ys}
         for b in range(n_rep):
             parts = {

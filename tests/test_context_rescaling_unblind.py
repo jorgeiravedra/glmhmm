@@ -63,3 +63,62 @@ def test_git_clean_and_archive_refuses_overwrite(tmp_path) -> None:
     assert (dest / "a.csv").read_text() == "1"
     with pytest.raises(FileExistsError):
         ru.archive(src, dest)
+
+
+def test_ingest_steps_prepend_conversion_and_reprepare() -> None:
+    s = ru.steps(4, "20261207")
+    assert [x[0] for x in s[:3]] == [
+        "copy previous conversion",
+        "convert delivered sessions",
+        "ingest check (§1.62 A2-A3)",
+    ]
+    assert s[0][1] == [ru.ARCHIVE_CONVERTED, "20261207"]
+    assert s[2][1][-1].endswith("converted_pre_ingest_20261207")
+    by_guard = {x[2]: x[1] for x in s if x[2]}
+    assert "--reprepare" in by_guard["primary"] and "--reprepare" in by_guard["drift"]
+    assert "--reprepare" not in by_guard["ctxmatch"] + by_guard["drift_ctxmatch"]
+    assert len(s) == len(ru.steps(4)) + 3
+
+
+def _conversion(d, keys, groups, phases, scale=1.0):
+    import pickle
+
+    import numpy as np
+    import pandas as pd
+
+    d.mkdir()
+    ses = pd.DataFrame(
+        dict(
+            key=keys,
+            animal=["a"] * len(keys),
+            group=groups,
+            phase=phases,
+            day=1,
+            territory="home",
+            partner="x",
+            status="ok",
+        )
+    )
+    ses.to_csv(d / "sessions.csv", index=False)
+    neural = {k: pd.DataFrame({"p": np.r_[1.0, np.nan] * scale}) for k in keys}
+    feats = {k: pd.DataFrame({"f": [1.0, 2.0]}) for k in keys}
+    labels = {k: np.array([0, 1]) for k in keys}
+    for name, obj in (("neural", neural), ("features", feats), ("labels", labels)):
+        with open(d / f"{name}.pkl", "wb") as f:
+            pickle.dump(obj, f)
+
+
+def test_ingest_check_rules(tmp_path) -> None:
+    from experiments.context_rescaling import ingest
+
+    _conversion(tmp_path / "old", ["k1", "k2"], ["gdx", "sham"], ["pre", "post"])
+    _conversion(
+        tmp_path / "same", ["k1", "k2", "k3"], ["gdx", "sham", "sham"], ["pre"] + ["post"] * 2
+    )
+    cmp = ingest.compare_conversions(tmp_path / "old", tmp_path / "same")
+    assert dict(zip(cmp.key, cmp.change, strict=True)) == {"k1": "same", "k2": "same", "k3": "new"}
+    assert ingest.verdict(cmp) == []  # NaN-equal arrays count as the same
+    _conversion(tmp_path / "bad", ["k1", "k3"], ["gdx", "gdx"], ["pre", "pre"], scale=2.0)
+    v = ingest.verdict(ingest.compare_conversions(tmp_path / "old", tmp_path / "bad"))
+    assert any("changed: k1" in x for x in v) and any("missing_in_new: k2" in x for x in v)
+    assert any("not sham post: k3" in x for x in v)

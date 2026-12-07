@@ -22,6 +22,7 @@ def _per_animal(q1_gdx, q1_sham, q3a_shift=0.0):
     df["Q3a_delta_u_behaviour"] = rng.normal(size=len(df))
     df["Q3b_delta_u_territory"] = rng.normal(size=len(df))
     df["Q4_joint_lambda"] = rng.normal(size=len(df))
+    df["Q4c_joint_lambda"] = rng.normal(size=len(df))
     return df
 
 
@@ -43,7 +44,7 @@ def test_separated_groups_give_the_smallest_p_and_q3a_is_tested() -> None:
     assert q3a.role == "confirmatory" and q3a.alternative == "two-sided"
     sens = t[t.role == "sensitivity"]
     assert (sens.status == "missing").all() and len(sens) == 2 + 2 + 3
-    assert not (t.role == "descriptive").any()  # no primary table given
+    assert set(t[t.role == "descriptive"].metric) == {"Q4c_joint_lambda"}  # drift decay only
     assert q3a.metric == "Q3a_pool" == rt.Q3A  # §1.61
     old = t[t.role == rt.SUPERSEDED]
     assert list(old.source) == ["drift", "primary"] and (old.metric == rt.Q3A_OLD).all()
@@ -63,7 +64,10 @@ def test_q3a_is_not_tested_when_q1_fails() -> None:
     assert (t[t.source == "primary, context-matched"].status == "missing").all()
     prim_q1 = t[(t.source == "primary") & (t.metric == rt.Q1)].iloc[0]
     assert prim_q1.role == "sensitivity" and prim_q1["diff"] == pytest.approx(t.iloc[0]["diff"])
-    assert set(t[t.role == "descriptive"].metric) == {"Q3b_delta_u_territory", "Q4_joint_lambda"}
+    desc = t[t.role == "descriptive"]
+    assert set(desc.metric) == {"Q3b_delta_u_territory", "Q4c_joint_lambda"}
+    assert desc.set_index("metric").loc["Q4c_joint_lambda", "source"] == "drift"  # §1.62
+    assert (t[t.role == "descriptive (superseded decay)"].metric == "Q4_joint_lambda").all()
     sens = t[t.role == "sensitivity"]
     assert "p_welch" not in sens or sens.p_welch.isna().all()
     pa = rt.per_animal_table(df, primary, df, None)

@@ -23,6 +23,12 @@ Steps (each a ledgered script, stopped at the first failure):
     Collect it when it finishes with
     ``run_latent_collect.py --set real --unblind``.
 
+``--ingest`` (§1.62 B), for a new delivery of sessions: three steps come
+first (copy work/context_rescaling/converted/ to
+converted_pre_ingest_<date>/, run_convert.py, run_ingest_check.py against
+the copy), and the primary and drift unblinded fits get ``--reprepare``.
+Step numbers then shift by three.
+
 ``--resume-from k`` restarts at step k after a failure. Steps 2-5 and 10
 refuse to run if the ledger already holds a successful unblinded fit of that
 kind.
@@ -43,19 +49,42 @@ ROOT = HERE.parents[1]
 
 
 LATENT = "@latent"  # step marker: submit the unblinded latent array
+ARCHIVE_CONVERTED = "@archive_converted"  # step marker: copy the converted inputs (§1.62)
 LATENT_TASKS = Path("work") / "context_rescaling" / "latent_tasks" / "real.txt"
 
 
-def steps(workers: int) -> list[tuple[str, list[str], str | None]]:
-    """(name, script args, ledger fit variant guarded against repetition)."""
+def converted_copy(stamp: str) -> Path:
+    """Where ``--ingest`` keeps the previous conversion (relative to the project root)."""
+    return Path("work") / "context_rescaling" / f"converted_pre_ingest_{stamp}"
+
+
+def steps(workers: int, ingest: str | None = None) -> list[tuple[str, list[str], str | None]]:
+    """(name, script args, ledger fit variant guarded against repetition).
+
+    ``ingest`` (a date stamp) prepends the §1.62 B conversion steps and adds
+    ``--reprepare`` to the primary and drift unblinded fits.
+    """
     w = ["--workers", str(workers)]
     fit = ["run_analysis.py", "--unblind-sham", *w]
+    rep_ = ["--reprepare"] if ingest else []
     drift = [*fit, "--variant", "drift"]
+    pre = []
+    if ingest:
+        pre = [
+            ("copy previous conversion", [ARCHIVE_CONVERTED, ingest], None),
+            ("convert delivered sessions", ["run_convert.py"], None),
+            (
+                "ingest check (§1.62 A2-A3)",
+                ["run_ingest_check.py", "--old", str(converted_copy(ingest))],
+                None,
+            ),
+        ]
     return [
+        *pre,
         ("archive blinded outputs", [], None),
-        ("primary fit, unblinded", fit, "primary"),
+        ("primary fit, unblinded", [*fit, *rep_], "primary"),
         ("primary context-matched fit, unblinded", [*fit, "--context-matched"], "ctxmatch"),
-        ("drift fit, unblinded (confirmatory)", drift, "drift"),
+        ("drift fit, unblinded (confirmatory)", [*drift, *rep_], "drift"),
         ("drift context-matched fit, unblinded", [*drift, "--context-matched"], "drift_ctxmatch"),
         ("sensitivity, primary", ["run_sensitivity.py"], None),
         ("sensitivity, drift", ["run_sensitivity.py", "--source", "drift"], None),
@@ -134,6 +163,13 @@ def run_step(args: list[str], root: Path, config: Path) -> int:
         return 0
     if args == [LATENT]:
         return submit_latent(root)
+    if args[0] == ARCHIVE_CONVERTED:
+        src = root / "work" / "context_rescaling" / "converted"
+        dest = root / converted_copy(args[1])
+        if dest.exists():
+            raise FileExistsError(f"{dest} exists; not overwriting")
+        shutil.copytree(src, dest)
+        return 0
     cmd = [sys.executable, str(HERE / args[0]), "--config", str(config), *args[1:]]
     return subprocess.run(cmd, cwd=root).returncode
 
@@ -143,12 +179,15 @@ def main() -> int:
     ap.add_argument("--config", required=True, type=Path)
     ap.add_argument("--i-confirm-unblinding", action="store_true")
     ap.add_argument("--workers", type=int, default=12)
-    ap.add_argument("--resume-from", type=int, default=1, choices=range(1, 11))
+    ap.add_argument("--resume-from", type=int, default=1, choices=range(1, 14))
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--ingest", action="store_true", help="new sessions delivered (§1.62 B)")
+    ap.add_argument("--ingest-stamp", help="date stamp of the converted copy (default today)")
     a = ap.parse_args()
     cfg = json.loads(a.config.read_text())
     root = Path(cfg["project_root"])
-    plan = steps(a.workers)[a.resume_from - 1 :]
+    stamp = a.ingest_stamp or dt.datetime.now(dt.UTC).strftime("%Y%m%d")
+    plan = steps(a.workers, stamp if a.ingest else None)[a.resume_from - 1 :]
 
     problems = []
     if not a.i_confirm_unblinding:

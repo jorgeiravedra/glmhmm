@@ -107,11 +107,13 @@ def simulate_phase(
     rng: np.random.Generator,
     noise_scale: float = 1.0,
     rectify: Mapping[int, tuple[float, float]] | None = None,
+    session_weights: Mapping[str, Mapping[int, np.ndarray]] | None = None,
 ) -> dict[str, np.ndarray]:
     """Y = c + f(X·w) + noise_scale · surrogate noise; populations without truth are NaN.
 
     f is the identity, or with ``rectify[q] = (m, s)`` the misspecified
-    response s·max(X·w - m, 0) (§1.18 C.3).
+    response s·max(X·w - m, 0) (§1.18 C.3). ``session_weights[k][q]``, if
+    given, replaces ``weights[q]`` in session k (day-variable truths, §1.62 C).
     """
     out = {}
     for k, X in designs.items():
@@ -120,7 +122,8 @@ def simulate_phase(
         for q, m in truth.items():
             if not np.isfinite(R[:, q]).all():
                 continue
-            drive = X @ weights[q]
+            wq = weights[q] if session_weights is None else session_weights[k].get(q, weights[q])
+            drive = X @ wq
             if rectify is not None:
                 mu, sc = rectify[q]
                 drive = sc * np.maximum(drive - mu, 0.0)

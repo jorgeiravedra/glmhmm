@@ -21,7 +21,8 @@ Sensitivity and descriptive rows: effect size and CI, no p.
   drift variant; context-matched Q1, Q3a, Q3b of the primary design;
 - descriptive: Q2, Q4, Q3b and diagnostics from the primary design (drift
   removes slow components by construction, §1.44); the superseded second-test
-  measure Q3a_delta_u_behaviour (drift and primary, §1.61).
+  measure Q3a_delta_u_behaviour (drift and primary, §1.61); decay as drift
+  Q4c_joint_lambda, with primary Q4_joint_lambda as superseded (§1.62).
 n = animals; T is descriptive.
 
 Writes results/context_rescaling/tests/tests.csv and tests_per_animal.csv.
@@ -54,9 +55,9 @@ DESCRIPTIVE = (
     "diag_shape_loss",
     "rescale_recoverable",
     "Q3b_delta_u_territory",
-    "Q4_joint_lambda",
     "matched_Q1_transfer_loss",
 )
+DECAY = "Q4c_joint_lambda"  # §1.62: decay reported on the drift variant (descriptive)
 CTX = (Q1, Q3A, "Q3b_delta_u_territory")  # primary context-matched, §1.32 / §1.51 B
 CTX_DRIFT = (Q1, Q3A)  # drift context-matched, §1.56
 SAME_PERIOD = ("L259", "R157", "L157")  # §1.48 note; no rule attached
@@ -141,8 +142,10 @@ def run_tests(
     rows += _rows(ctx_primary, CTX, "primary, context-matched", "sensitivity")
     if primary is not None:
         rows += _rows(primary, [c for c in DESCRIPTIVE if c in primary], "primary", "descriptive")
+    rows += _rows(conf, (DECAY,), src, "descriptive")
     rows += _rows(conf, (Q3A_OLD,), src, SUPERSEDED)
     rows += _rows(primary, (Q3A_OLD,), "primary", SUPERSEDED)
+    rows += _rows(primary, ("Q4_joint_lambda",), "primary", "descriptive (superseded decay)")
     return pd.DataFrame(rows)
 
 
@@ -153,10 +156,10 @@ def per_animal_table(
     ctx_primary: pd.DataFrame | None,
 ) -> pd.DataFrame:
     """Per-animal values behind every row, all groups (confirmatory columns unprefixed)."""
-    out = conf[["animal", "group", Q1, Q3A, *[c for c in (Q3A_OLD,) if c in conf]]]
+    out = conf[["animal", "group", Q1, Q3A, *[c for c in (Q3A_OLD, DECAY) if c in conf]]]
     out = out.set_index("animal")
     for df, cols, pre in (
-        (primary, (Q1, Q3A, Q3A_OLD, *DESCRIPTIVE), "primary_"),
+        (primary, (Q1, Q3A, Q3A_OLD, "Q4_joint_lambda", *DESCRIPTIVE), "primary_"),
         (ctx_drift, CTX_DRIFT, "drift_ctx_"),
         (ctx_primary, CTX, "primary_ctx_"),
     ):

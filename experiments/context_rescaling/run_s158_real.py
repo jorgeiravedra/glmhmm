@@ -15,7 +15,8 @@ Inclusion is the primary per_population.csv's (pre-surgery shift null).
   sessions rebuilt as in ``analysis.prepare``. ``Q2_obs`` is recomputed and
   checked against the per_population.csv value.
 
-Writes results/context_rescaling/s158_real[_drift].csv.
+Writes results/context_rescaling/s158_real[_drift].csv. ``--day-var`` (§1.62 C)
+uses the day-variable null instead and writes s162_real[_drift].csv.
 """
 
 from __future__ import annotations
@@ -76,7 +77,7 @@ def q2_job(job: tuple) -> dict[str, float]:
     """Worker: rebuild one animal's sessions, recompute Q2_obs and its null (BLAS 1 thread)."""
     from threadpoolctl import threadpool_limits
 
-    animal, rows, conv, variant, pops, n_rep, seed = job
+    animal, rows, conv, variant, pops, n_rep, seed, day_var = job
     with open(conv / "neural.pkl", "rb") as f:
         neural = pickle.load(f)
     with open(conv / "features.pkl", "rb") as f:
@@ -113,7 +114,7 @@ def q2_job(job: tuple) -> dict[str, float]:
                         key = f"day{d}"
                         days[ph][key] = s if key not in days[ph] else days[ph][key] + s
             obs.append(joint_population(days["pre"], days["post"], None)["q2_ll"])
-        null = q2_null(X, Y, day_of, pops, n_rep, seed)
+        null = q2_null(X, Y, day_of, pops, n_rep, seed, day_var=day_var)
     return dict(animal=animal, Q2_obs_recomputed=float(np.mean(obs))) | calibrate(
         float(np.mean(obs)), null
     )
@@ -125,6 +126,7 @@ def main() -> int:
     ap.add_argument("--variant", choices=("primary", "drift"), default="primary")
     ap.add_argument("--q2-null", type=int, default=50)
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--day-var", action="store_true", help="day-variable null (§1.62 C)")
     a = ap.parse_args()
     cfg = json.loads(a.config.read_text())
     root = Path(cfg["project_root"])
@@ -133,11 +135,11 @@ def main() -> int:
     tag = "" if a.variant == "primary" else "_drift"
     vdir = res if a.variant == "primary" else res / "variants" / "drift"
     prep_path = root / "work" / "context_rescaling" / f"prepared{tag}.pkl"
-    out = res / f"s158_real{tag}.csv"
+    out = res / f"{'s162' if a.day_var else 's158'}_real{tag}.csv"
     with ledger.Run(
         root,
         "cr_s158_real",
-        params={"variant": a.variant, "q2_null": a.q2_null},
+        params={"variant": a.variant, "q2_null": a.q2_null, "day_var": a.day_var},
         config={"blinding": "sham sessions dropped before neural access", "section": "1.58"},
         seed=158,
         data=[prep_path, vdir / "per_population.csv", res / "per_population.csv"],
@@ -170,7 +172,16 @@ def main() -> int:
                 }
             )
             jobs.append(
-                (animal, ses[ses.animal == animal], conv, a.variant, pops, a.q2_null, [i, 158])
+                (
+                    animal,
+                    ses[ses.animal == animal],
+                    conv,
+                    a.variant,
+                    pops,
+                    a.q2_null,
+                    [i, 158],
+                    a.day_var,
+                )
             )
         del prep
         with ProcessPoolExecutor(a.workers) as ex:
