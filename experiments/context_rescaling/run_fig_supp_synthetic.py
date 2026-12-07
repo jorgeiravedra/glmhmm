@@ -1115,6 +1115,7 @@ def c1_axis(ax, rg: pd.DataFrame) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True, type=Path)
+    ap.add_argument("--k1-only", action="store_true", help="Supp. Fig. S1 only (§1.80 d)")
     a = ap.parse_args()
     cfg = json.loads(a.config.read_text())
     root = Path(cfg["project_root"])
@@ -1123,27 +1124,33 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     sup = res / "supp_synthetic"
     r5 = res / "latent_r5_gate.csv"
-    inputs = [
-        res / "recovery.csv",
-        res / "perm_type1.csv",
-        res / "latent_covcheck.csv",
-        res / "latent_truth_r2.json",
-        *sorted(sup.glob("*.csv")),
-        *sorted(res.glob("latent_r[1-4]*_gate.csv")),
-        *([r5] if r5.exists() else []),
-    ]
+    k1 = [res / "recovery.csv", res / "perm_type1.csv", *sorted(sup.glob("k1_*.csv"))]
+    k1 += sorted(sup.glob("drift_sim_*.csv"))
+    inputs = (
+        k1
+        if a.k1_only
+        else [
+            res / "recovery.csv",
+            res / "perm_type1.csv",
+            res / "latent_covcheck.csv",
+            res / "latent_truth_r2.json",
+            *sorted(sup.glob("*.csv")),
+            *sorted(res.glob("latent_r[1-4]*_gate.csv")),
+            *([r5] if r5.exists() else []),
+        ]
+    )
     set_nature_rc()
     with ledger.Run(
         root,
         "cr_fig_supp",
-        params={"config": str(a.config)},
+        params={"config": str(a.config), "k1_only": a.k1_only},
         config={},
         data=inputs,
         output=out / "supp_synthetic_K1.pdf",
         experiment=cfg["experiment"],
         hash_cache=root / "work" / "hashes",
     ) as run:
-        paths = fig_k1(res, out) + fig_k2(res, out)
+        paths = fig_k1(res, out) + ([] if a.k1_only else fig_k2(res, out))
         run.metrics.update(
             files=len(paths),
             drift_sim=(sup / "drift_sim_long.csv").exists(),

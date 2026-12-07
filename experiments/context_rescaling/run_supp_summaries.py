@@ -42,6 +42,11 @@ def perm_reps(rows_dir: Path) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True, type=Path)
+    ap.add_argument(
+        "--k1-only",
+        action="store_true",
+        help="K = 1 tables only; leave the K > 1 tables untouched (§1.80 d)",
+    )
     a = ap.parse_args()
     cfg = json.loads(a.config.read_text())
     root = Path(cfg["project_root"])
@@ -58,24 +63,33 @@ def main() -> int:
     rec_drift = (
         s158.with_name("recovery_s158_drift.csv") if s158.exists() else res / "recovery_drift.csv"
     )
-    inputs = [
-        rec_main,
-        rec_drift,
-        *(res / f"latent_{s}{n}_runs.csv" for s in ("r1", "r2") for n in ("", "_fa5")),
-        res / "latent_r1u_fa5_runs.csv",
-        *(res / f"latent_{s}{n}_gate.csv" for s in ("r1", "r2", "r3", "r4") for n in ("", "_fa5")),
-        res / "latent_r2init_fa5.csv",
-        res / "latent_corr_by_group.csv",
-        res / "perm_type1.csv",
-        res / "latent_truth_r2.json",
-        *r1u_diag,
-        *([drift] if drift.exists() else []),
-        *([res / "latent_r5_gate.csv"] if (res / "latent_r5_gate.csv").exists() else []),
-    ]
+    k1_inputs = [rec_main, rec_drift, res / "perm_type1.csv", *([drift] if drift.exists() else [])]
+    inputs = (
+        k1_inputs
+        if a.k1_only
+        else [
+            rec_main,
+            rec_drift,
+            *(res / f"latent_{s}{n}_runs.csv" for s in ("r1", "r2") for n in ("", "_fa5")),
+            res / "latent_r1u_fa5_runs.csv",
+            *(
+                res / f"latent_{s}{n}_gate.csv"
+                for s in ("r1", "r2", "r3", "r4")
+                for n in ("", "_fa5")
+            ),
+            res / "latent_r2init_fa5.csv",
+            res / "latent_corr_by_group.csv",
+            res / "perm_type1.csv",
+            res / "latent_truth_r2.json",
+            *r1u_diag,
+            *([drift] if drift.exists() else []),
+            *([res / "latent_r5_gate.csv"] if (res / "latent_r5_gate.csv").exists() else []),
+        ]
+    )
     with ledger.Run(
         root,
         "cr_supp_summaries",
-        params={"config": str(a.config)},
+        params={"config": str(a.config), "k1_only": a.k1_only},
         config={"q4_bound": sm.Q4_BOUND, "q4_transient_min": sm.Q4_TRANSIENT_MIN},
         data=inputs,
         output=out,
@@ -96,6 +110,10 @@ def main() -> int:
             dec = pd.read_csv(drift)
             sm.drift_long(dec).to_csv(out / "drift_sim_long.csv", index=False)
             sm.drift_outcomes(dec).to_csv(out / "drift_sim_outcomes.csv", index=False)
+        if a.k1_only:
+            run.metrics.update(k1_gates_passed=int(gates.passed.fillna(False).astype(bool).sum()))
+            print(gates.to_string(index=False))
+            return 0
 
         parts = []
         for s in ("r1", "r2"):
