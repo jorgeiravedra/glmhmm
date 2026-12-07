@@ -16,6 +16,12 @@ x seed) and recovery_summary.csv. ``--variant drift`` (DECISIONS §1.56) applies
 the drift transform (``analysis.apply_variant``) to every simulated session
 before scoring, so the same plants are scored by the drift-variant metrics;
 outputs recovery_drift.csv and recovery_drift_summary.csv.
+
+§1.58: ``--q2-null B`` adds the per-animal calibrated shape change (Q2c,
+``calibrate.q2_null`` with B replicates per run). ``--part NAME`` with
+``--animals``/``--scenarios`` subsets writes one part file under
+``recovery_parts/``; ``--merge NAME`` joins the parts into
+``recovery_<NAME><tag>.csv`` and its summary.
 """
 
 from __future__ import annotations
@@ -40,6 +46,7 @@ from experiments.context_rescaling.analysis import (  # noqa: E402
     day_stats,
     population_metrics,
 )
+from experiments.context_rescaling.calibrate import calibrate, q2_null  # noqa: E402
 from experiments.context_rescaling.convert import POPULATIONS  # noqa: E402
 from experiments.context_rescaling.design import DesignSpec, build_session  # noqa: E402
 from experiments.context_rescaling.simulate import (  # noqa: E402
@@ -103,16 +110,21 @@ def setup_animal(animal, ses, neural, feats, labels, affine, spec):
     return X, day_of, names, groups, truth, resid, pre_keys, post_keys
 
 
-def score(animal, X, day_of, names, groups, truth, Y, spec, variant="primary") -> dict:
+def score(
+    animal, X, day_of, names, groups, truth, Y, spec, variant="primary", q2_reps=0, seed=(0,)
+) -> dict:
     """Run the real per-population metrics and per-animal pooling on simulated Y.
 
     ``variant`` other than primary transforms each session (X and Y) with
     ``apply_variant`` first; the metrics then use the variant's columns.
+    ``q2_reps`` > 0 adds the §1.58 B calibrated shape change, its null built
+    in the same (transformed) space from the included populations.
     """
-    stats = {}
+    stats, Xt, Yt = {}, {}, {}
     for k in X:
         Xk, Yk, nm, gr = apply_variant(X[k], Y[k], names, groups, 0, variant, spec)
         stats[k] = session_stats(Xk, Yk)
+        Xt[k], Yt[k] = Xk, Yk
     names, groups = nm, gr
     sessions = pd.DataFrame(
         [dict(key=k, animal=animal, phase=p, day=d) for k, (p, d) in day_of.items()]
@@ -125,9 +137,24 @@ def score(animal, X, day_of, names, groups, truth, Y, spec, variant="primary") -
         if len(pre) < 2 or len(post) < 2:
             continue
         m = population_metrics(pre, post, groups, names=names, spec=spec)
-        m.update(population=POPULATIONS[q], status="ok", included=m["r2_pre"] > 0)
+        m.update(population=POPULATIONS[q], q=q, status="ok", included=m["r2_pre"] > 0)
         per.append(m)
-    return animal_summary(pd.DataFrame(per))
+    df = pd.DataFrame(per)
+    out = animal_summary(df)
+    if q2_reps and "Q2_reshape_ll" in out:
+        pops = df[df.included & df.r2_post.notna()].q.astype(int).tolist()
+        null = q2_null(Xt, Yt, day_of, pops, q2_reps, list(seed))
+        out.update(calibrate(out["Q2_reshape_ll"], null))
+    return out
+
+
+def summarise(df: pd.DataFrame) -> pd.DataFrame:
+    cols = [
+        c
+        for c in df.columns
+        if c.startswith(("Q", "P_", "rescale", "diag_", "shape_", "crossday_", "g_joint"))
+    ]
+    return df.groupby("scenario")[cols].agg(["mean", "std"])
 
 
 def main() -> int:
@@ -136,6 +163,10 @@ def main() -> int:
     ap.add_argument("--animals", nargs="+", default=["R157", "L178", "m3752"])
     ap.add_argument("--seeds", type=int, default=3)
     ap.add_argument("--variant", choices=("primary", "drift"), default="primary")
+    ap.add_argument("--scenarios", nargs="+", default=list(SCENARIOS), choices=SCENARIOS)
+    ap.add_argument("--q2-null", type=int, default=0, help="§1.58 B replicates per run")
+    ap.add_argument("--part", help="write one part file under recovery_parts/ (§1.58)")
+    ap.add_argument("--merge", help="join the parts of this name and summarise")
     args = ap.parse_args()
     tag = "" if args.variant == "primary" else f"_{args.variant}"
     cfg = json.loads(args.config.read_text())
@@ -143,16 +174,43 @@ def main() -> int:
     conv = root / cfg["output_dir"]
     out_dir = root / "results" / "context_rescaling"
     out_dir.mkdir(parents=True, exist_ok=True)
+    parts = out_dir / "recovery_parts"
+    if args.merge:
+        files = sorted(parts.glob(f"{args.merge}{tag}__*.csv"))
+        df = pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
+        order = {s: i for i, s in enumerate(SCENARIOS)}
+        df = df.sort_values(
+            ["animal", "scenario", "seed"],
+            key=lambda c: c.map(order) if c.name == "scenario" else c,
+            kind="stable",
+        )
+        df.to_csv(out_dir / f"recovery_{args.merge}{tag}.csv", index=False)
+        summarise(df).to_csv(out_dir / f"recovery_{args.merge}{tag}_summary.csv")
+        print(f"merged {len(files)} parts, {len(df)} rows")
+        return 0
+    out_csv = (
+        parts / f"{args.part}{tag}__{'-'.join(args.animals)}__{'-'.join(args.scenarios)}.csv"
+        if args.part
+        else out_dir / f"recovery{tag}.csv"
+    )
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     spec, plant = DesignSpec(), Plant()
     with ledger.Run(
         root,
         "recovery",
-        params={"animals": args.animals, "seeds": args.seeds, "variant": args.variant},
+        params={
+            "animals": args.animals,
+            "seeds": args.seeds,
+            "variant": args.variant,
+            "scenarios": args.scenarios,
+            "q2_null": args.q2_null,
+            "part": args.part,
+        },
         config={"spec": spec.__dict__, "plant": plant.__dict__, "scenarios": SCENARIOS},
         seed=0,
         data=[conv / "neural.pkl", conv / "features.pkl", conv / "labels.pkl"],
-        output=out_dir / f"recovery{tag}.csv",
+        output=out_csv,
         experiment=cfg["experiment"],
         hash_cache=root / "work" / "hashes",
     ) as run:
@@ -164,7 +222,7 @@ def main() -> int:
             )
             print(f"[{time.time() - t0:6.0f}s] {animal}: truth for {len(truth)} pops", flush=True)
             w_pre = {q: m.w for q, m in truth.items()}
-            for scen in SCENARIOS:
+            for scen in args.scenarios:
                 w_post = {
                     q: planted_weights(m.w, names, groups, scen, plant, spec)
                     for q, m in truth.items()
@@ -180,23 +238,35 @@ def main() -> int:
                     )
                     if scen == "snr":  # per-day normalisation, as in the data (§1.17)
                         Y = zscore_days(Y, day_of)
-                    summ = score(animal, X, day_of, names, groups, truth, Y, spec, args.variant)
+                    summ = score(
+                        animal,
+                        X,
+                        day_of,
+                        names,
+                        groups,
+                        truth,
+                        Y,
+                        spec,
+                        args.variant,
+                        args.q2_null,
+                        (seed, SCENARIOS.index(scen), 158),
+                    )
                     rows.append(dict(animal=animal, scenario=scen, seed=seed, **summ))
                     vals = ", ".join(
                         f"{k}={v:.3f}" for k, v in summ.items() if k != "n_populations_included"
                     )
                     print(f"[{time.time() - t0:6.0f}s] {animal} {scen} {seed}: {vals}", flush=True)
         df = pd.DataFrame(rows)
-        df.to_csv(out_dir / f"recovery{tag}.csv", index=False)
-        cols = [
-            c
-            for c in df.columns
-            if c.startswith(("Q", "P_", "rescale", "diag_", "shape_", "crossday_", "g_joint"))
-        ]
-        summ = df.groupby("scenario")[cols].agg(["mean", "std"])
-        summ.to_csv(out_dir / f"recovery{tag}_summary.csv")
+        df.to_csv(out_csv, index=False)
+        summ = summarise(df)
+        if not args.part:
+            summ.to_csv(out_dir / f"recovery{tag}_summary.csv")
         run.metrics.update(
-            {f"{s}_{c}": float(df[df.scenario == s][c].mean()) for s in SCENARIOS for c in cols}
+            {
+                f"{s}_{c}": float(df[df.scenario == s][c].mean())
+                for s in args.scenarios
+                for c in summ.columns.get_level_values(0).unique()
+            }
         )
     pd.set_option("display.width", 220)
     print(summ.round(3).to_string())

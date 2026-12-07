@@ -12,7 +12,10 @@ One fit = one (held-out set, K, variant, model, restart):
 - ``--variant free`` (W_k per state) or ``shared`` (one W, intercepts per
   state: C1).
 - ``--model Ma`` (weights shared across phases, noise per animal x phase,
-  transitions per phase) or ``Mb`` (separate pre and post fits).
+  transitions per phase) or ``Mb`` (separate pre and post fits), or ``Mc``
+  (§1.58 D: as Ma with the hierarchy unit animal x phase, so each
+  animal-phase's filters deviate from the shared state filters with the same
+  penalty; penalties selected as for Ma, before the relabelling).
 - ``--shift s``: C3, X circularly shifted against Y within every session by
   a random offset of at least 10 s (seed s), train and test alike.
 - ``--sim r1:s``: R1, Y replaced by a K = 1 simulation (hierarchical K = 1
@@ -323,6 +326,18 @@ def apply_sim(
     return z, truth | {"kstar": kstar}
 
 
+def shift_and_relabel(ss: SessionSet, a: argparse.Namespace, fs: float) -> list[str]:
+    """C3 shift of X (``--shift``) and the M-c hierarchy unit (§1.58 D), in place."""
+    msgs = []
+    if a.shift is not None:
+        shift_x(ss, a.shift, fs)
+        msgs.append(f"X shifted (seed {a.shift})")
+    if a.model == "Mc":
+        ss.animal = np.asarray(ss.noise_group).copy()
+        msgs.append("hierarchy unit: animal x phase (M-c)")
+    return msgs
+
+
 def r3_occupancy(m: SwitchingGLM, test: SessionSet, z: np.ndarray, kstar: int) -> dict:
     """Occupancy of the fitted state matched to the planted state k* (R3, §1.37).
 
@@ -358,6 +373,7 @@ def r2_recovery(m: SwitchingGLM, test: SessionSet, z: np.ndarray, truth: dict) -
     perm = [0, 1] if acc[0] >= acc[1] else [1, 0]
     fw, tw, fd, td = [], [], [], []
     for a, Wt in truth["model"]["W_animal"].items():
+        a = a if a in m.W_animal else f"{a}|pre"  # M-c units are animal x phase
         if a not in m.W_animal:
             continue
         Wf = np.stack(m.W_animal[a])[perm]
@@ -499,7 +515,7 @@ def main() -> int:
     held.add_argument("--loao")
     ap.add_argument("--K", type=int, required=True)
     ap.add_argument("--variant", choices=("free", "shared"), default="free")
-    ap.add_argument("--model", choices=("Ma", "Mb"), default="Ma")
+    ap.add_argument("--model", choices=("Ma", "Mb", "Mc"), default="Ma")
     ap.add_argument("--restart", type=int, default=0)
     ap.add_argument("--shift", type=int)
     ap.add_argument("--sim", default="")
@@ -562,9 +578,8 @@ def main() -> int:
         z_true, truth = apply_sim(ss, meta, a.sim, alpha, tau, root, spec.fs)
         if a.sim:
             log(f"Y replaced by {a.sim} simulation")
-        if a.shift is not None:
-            shift_x(ss, a.shift, spec.fs)
-            log(f"X shifted (seed {a.shift})")
+        for msg in shift_and_relabel(ss, a, spec.fs):
+            log(msg)
         train, test = lt.subset(ss, tr_seq), lt.subset(ss, te_seq)
         z_train = None
         if z_true is not None:

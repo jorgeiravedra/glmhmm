@@ -225,6 +225,58 @@ def r5_gate(summ: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     return pd.DataFrame(rows), verdict | {"n_twin": len(N), "thr": thr}
 
 
+def leak_gate(best: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """§1.58 D: the 2 x 2 of plant (occupancy r3; filter change r5g, r5r) x model (M-a, M-c).
+
+    Per model, from its K = 2 free fits (best restart): r3 detected if its
+    Δπ̂ exceeds the maximum r3n Δπ̂; r5g / r5r pass if |Δπ̂| is at or below
+    the maximum |r3n Δπ̂|; each needs >= 8 of 10 seeds. Secondary (no gate):
+    |Δπ̂| < 0.1 x the same model's median r3 Δπ̂. Missing values are
+    undetermined (None).
+    """
+    b = best[(best.K == 2) & (best.variant == "free")].copy()
+    b["kind"] = b.sim.str.split(":").str[0]
+    b["seed"] = b.sim.str.split(":").str[1].astype(int)
+    rows, verdict = [], {}
+    for model, g in b.groupby("model"):
+        twin = g[g.kind == "r3n"]
+        thr_sig = float(twin.r3_dpi.max()) if len(twin) else np.nan
+        thr_abs = float(twin.r3_dpi.abs().max()) if len(twin) else np.nan
+        r3 = g[g.kind == "r3"]
+        margin = 0.1 * float(r3.r3_dpi.median()) if len(r3) else np.nan
+        for r in g.sort_values(["kind", "seed"]).itertuples():
+            v = float(r.r3_dpi)
+            if r.kind == "r3":
+                ok = None if np.isnan(v) or np.isnan(thr_sig) else bool(v > thr_sig)
+            elif r.kind in ("r5g", "r5r"):
+                ok = None if np.isnan(v) or np.isnan(thr_abs) else bool(abs(v) <= thr_abs)
+            else:
+                ok = None
+            rows.append(
+                dict(
+                    model=model,
+                    kind=r.kind,
+                    seed=r.seed,
+                    dpi=v,
+                    state_acc=getattr(r, "r3_state_acc", np.nan),
+                    thr=thr_sig if r.kind == "r3" else thr_abs,
+                    passes=ok,
+                    within_margin=None if np.isnan(margin) else bool(abs(v) < margin),
+                    margin=margin,
+                )
+            )
+        for kind in ("r3", "r5g", "r5r"):
+            sel = [x for x in rows if x["model"] == model and x["kind"] == kind]
+            n = sum(x["passes"] is True for x in sel)
+            verdict |= {f"{model}_{kind}_n_pass": n, f"{model}_{kind}_n": len(sel)}
+            verdict[f"{model}_{kind}_pass"] = n >= 8
+            if kind != "r3":
+                nm = sum(x["within_margin"] is True for x in sel)
+                verdict[f"{model}_{kind}_n_within_margin"] = nm
+        verdict[f"{model}_thr_signed"], verdict[f"{model}_thr_abs"] = thr_sig, thr_abs
+    return pd.DataFrame(rows), verdict
+
+
 def unit_rows(paths: list[Path], tags: set[str]) -> pd.DataFrame:
     """Held-out LL per (tag, score, animal, phase) for the given tags."""
     rows = []
@@ -414,6 +466,7 @@ def main() -> int:
                 "r3": "G1 dpi > max twin, G2 Mb-Ma(K=2) <= max twin, each >= 8 of 10",
                 "r4": "G1 |dpi| <= max twin, G2 Mb-Ma(K=2) <= max twin, each >= 8 of 10",
                 "r5": "|dpi| <= max |twin (r3n) dpi|, >= 8 of 10 per kind",
+                "leak": "per model: r3 dpi > max twin; r5g, r5r |dpi| <= max |twin|; >= 8/10",
             }.get(a.set, ""),
         },
         output=res / f"latent_{name}_gate.csv",
@@ -429,6 +482,8 @@ def main() -> int:
             keep = kind.isin([a.set, a.set + "n"])
         elif a.set == "r5":
             keep = kind.isin(["r5g", "r5r", "r3n"])
+        elif a.set == "leak":  # §1.58 D
+            keep = kind.isin(["r3", "r3n", "r5g", "r5r"]) & runs.model.isin(["Ma", "Mc"])
         else:
             keep = kind == a.set
         # warm-started diagnostics (§1.40 R2-init) are not restarts
@@ -474,6 +529,12 @@ def main() -> int:
             print(per.round(4).to_string(index=False))
             print(loao.round(4).to_string(index=False))
             run.metrics.update({k: v for k, v in gate.items() if v is not None})
+        elif a.set == "leak":
+            gate, verdict = leak_gate(best)
+            gate.to_csv(res / f"latent_{name}_gate.csv", index=False)
+            print(gate.round(4).to_string(index=False))
+            print(verdict)
+            run.metrics.update({k: v for k, v in verdict.items() if v == v})
         elif a.set == "r5":
             gate, verdict = r5_gate(occupancy_summary(best))
             gate.to_csv(res / f"latent_{name}_gate.csv", index=False)

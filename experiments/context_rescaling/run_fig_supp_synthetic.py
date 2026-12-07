@@ -50,14 +50,42 @@ from glmhmm.config import MM, set_nature_rc  # noqa: E402
 C1, C2, C3 = "#257de0", "#f47230", "#00b894"
 GREY, INK, INK2 = "#9a9a9a", "#191919", "#666666"
 SCEN = (
-    ("none", "none"),
-    ("gain", "gain ×0.5"),
-    ("snr", "SNR ÷1.5"),
-    ("reshape", "reshape"),
-    ("transient", "transient"),
-    ("persistence_state", "state persist."),
-    ("misspec", "misspec."),
+    ("none", "no change"),
+    ("gain", "filters ×0.5"),
+    ("snr", "more noise"),
+    ("reshape", "reshaped"),
+    ("transient", "faster decay"),
+    ("persistence_state", "state level only"),
+    ("misspec", "nonlinear truth"),
 )
+SCEN_KEY = (
+    "Simulated post-surgery changes (x-axes): no change; filters ×0.5 (every response halved); "
+    "more noise (signal-to-noise ÷1.5,\nfilters unchanged); reshaped (response delayed and "
+    "narrowed); faster decay (late lags shrink); state level only (only the\nbehaviour-state "
+    "offsets change); nonlinear truth (rectified response, filters unchanged, real post "
+    "behaviour). Points: 3 animals × 3 seeds;\nbars: mean ± SD. Dashed line: no-change mean + "
+    "2 SD. Drift-corrected = each session's slow drift (30 s basis) removed before fitting."
+)
+# Plain-language names for the K > 1 gate columns written by supp_summaries.
+GATE_TEXT = {
+    "selected (C1 beyond C3)": "states detected",
+    "G1 occupancy detected": "occupancy shift found",
+    "G1 no spurious occupancy": "no false occupancy shift",
+    "G2 no leak into M-b": "no false filter change",
+}
+# M-b minus M-a: filters refit separately pre and post, minus filters shared across phases.
+FILTER_REFIT_LABEL = "Δ fit (mnat / frame / pop.)"
+
+
+def plain_verdict(counts: pd.DataFrame, set_name: str, noise: str) -> str:
+    """'check: k/10 seeds (needed ≥ 8) pass|FAILED' for every gate of one simulation set."""
+    c = counts[(counts.set == set_name) & (counts.noise == noise)]
+    out = []
+    for r in c.itertuples():
+        rule = r.rule.split(" (")[0].replace("<=", "≤").replace(">=", "≥").split(" of")[0]
+        status = "pass" if r.passed else "FAILED"
+        out.append(f"{GATE_TEXT.get(r.gate, r.gate)} {r.n_true}/{r.n} (needed {rule}): {status}")
+    return "; ".join(out)
 
 
 # ------------------------------------------------------------------ layout --
@@ -197,15 +225,15 @@ def sch_kernels(ax, post: np.ndarray, title: str, post_label: str = "post") -> N
 def sch_q1(ax) -> None:
     sch_frame(ax, "filter fitted pre, scored post")
     ax.plot(T, kernel(T), color=C1, lw=1.0, label="pre")
-    ax.plot(T, 0.5 * kernel(T), color=C2, lw=1.0, ls="--", label="gain")
-    ax.plot(T, kernel(T, 0.3, 0.6), color=C3, lw=1.0, ls=":", label="reshape")
+    ax.plot(T, 0.5 * kernel(T), color=C2, lw=1.0, ls="--", label="halved")
+    ax.plot(T, kernel(T, 0.3, 0.6), color=C3, lw=1.0, ls=":", label="reshaped")
     ax.axhline(0, color=GREY, lw=0.4)
     ax.legend(frameon=False, fontsize=5, loc="upper right", handlelength=1.4)
     ax.set_ylim(-0.4, 1.5)
 
 
 def sch_q3a(ax) -> None:
-    sch_frame(ax, "joint knockout")
+    sch_frame(ax, "remove behaviour from model")
     for i, (h, c, lab) in enumerate(((0.8, C1, "pre"), (0.45, C2, "post"))):
         ax.add_patch(Rectangle((i * 0.45 + 0.15, 0), 0.3, h, fc=c, ec="none"))
         ax.text(i * 0.45 + 0.3, -0.05, lab, fontsize=5, ha="center", va="top")
@@ -220,7 +248,7 @@ def sch_q4(ax) -> None:
 
 
 def sch_test(ax) -> None:
-    sch_frame(ax, "H0: equal means, unequal SD")
+    sch_frame(ax, "no real difference, unequal spread")
     yy = np.linspace(-3, 3, 200)
     for x0, sd, c, lab in ((0.3, 0.45, C1, "GDX (6)"), (0.8, 1.0, GREY, "sham (4)")):
         dens = np.exp(-0.5 * (yy / sd) ** 2)
@@ -237,8 +265,8 @@ def sch_drift(ax) -> None:
     t = np.linspace(0, 240, 800)
     ev = sum(kernel((t - e) / 4) for e in (30, 75, 120, 160, 205))
     slow = 0.8 * np.sin(t / 70)
-    ax.plot(t, ev + slow, color=C1, lw=0.6, label="primary target")
-    ax.plot(t, slow, color=C2, lw=0.9, ls="--", label="drift basis (30 s knots)")
+    ax.plot(t, ev + slow, color=C1, lw=0.6, label="raw signal")
+    ax.plot(t, slow, color=C2, lw=0.9, ls="--", label="slow drift (removed)")
     ax.legend(frameon=False, fontsize=5, loc="upper left", handlelength=1.4)
     ax.set_ylim(-1.2, 2.6)
 
@@ -307,12 +335,12 @@ def sch_factor(ax) -> None:
 
 
 def sch_landscape(ax) -> None:
-    sch_frame(ax, "EM from a good start")
+    sch_frame(ax, "fitting from a good start")
     x = np.linspace(0, 1, 200)
     y = 0.6 * np.exp(-(((x - 0.25) / 0.12) ** 2)) + 1.0 * np.exp(-(((x - 0.75) / 0.15) ** 2))
     ax.plot(x, y, color=INK2, lw=0.8)
     ax.text(0.25, 0.68, "planted\nstates", fontsize=5, ha="center")
-    ax.text(0.75, 1.08, "factors absorb\nthe level jump", fontsize=5, ha="center")
+    ax.text(0.75, 1.08, "low-rank noise\nabsorbs the jump", fontsize=5, ha="center")
     ax.annotate("", (0.52, 0.45), (0.3, 0.58), arrowprops=dict(arrowstyle="->", lw=0.6, color=C2))
     ax.set_ylim(-0.05, 1.45)
 
@@ -395,95 +423,97 @@ def fig_k1(res: Path, out: Path) -> list[str]:
     ax0, (ax, bx) = unit(
         rows[0, 0],
         "a",
-        "Q1  Does a filter fitted pre predict post days worse?",
+        "Main test: do pre-surgery filters predict post-surgery days worse?",
         2,
-        verdict=f"Confirmatory: drift Q1 (§1.56). Above its none band ({n.drift_q1_band:.3f}) for "
-        f"halved filters\n({n.drift_q1_gain:.3f} ± {n.drift_q1_gain_sd:.3f}), reshape "
-        f"({n.drift_q1_reshape:.3f}) and transient ({n.drift_q1_transient:.3f}). An SNR drop "
-        f"alone gives\n{100 * n.drift_q1_snr_over_gain:.0f} % of the halved-filter effect (main "
-        f"model {100 * n.main_q1_snr_over_gain:.0f} %), so drift Q1 is less specific to signal\n"
-        f"quality. Separation (gain − none)/s.d. is {n.drift_q1_sep:.1f} for drift and "
-        f"{n.main_q1_sep:.1f} for main.\nGatekeeper because it assumes no kind of change (§1.25).",
+        verdict=f"Drift-corrected (used for the test): above the no-change line "
+        f"({n.drift_q1_band:.3f}) for halved filters\n({n.drift_q1_gain:.3f} ± "
+        f"{n.drift_q1_gain_sd:.3f}), reshaped ({n.drift_q1_reshape:.3f}) and faster decay "
+        f"({n.drift_q1_transient:.3f}). More noise alone gives\n"
+        f"{100 * n.drift_q1_snr_over_gain:.0f} % of the halved-filter effect (uncorrected "
+        f"{100 * n.main_q1_snr_over_gain:.0f} %), so a loss can also mean noisier data.\n"
+        f"Separation of halved from no change, in SDs: {n.drift_q1_sep:.1f} corrected, "
+        f"{n.main_q1_sep:.1f} uncorrected.\nTested first because it detects any kind of change.",
         **pair,
         **k1u,
     )
     sch_q1(ax0)
     k1_strip(ax, rec_d, tab_d, "Q1_transfer_loss", rotation=55)
-    hline(ax, n.drift_q1_band, "none m+2s", side="left")
-    ax.set_ylabel("Q1 transfer loss (ΔR²)")
-    note(ax, "drift variant (confirmatory)")
+    hline(ax, n.drift_q1_band, "no change + 2 SD", side="left")
+    ax.set_ylabel("Transfer loss: R² lost when\npre filters predict post")
+    note(ax, "drift-corrected (test)")
     k1_strip(bx, rec, tab, "Q1_transfer_loss", color=GREY, rotation=55)
-    hline(bx, n.main_q1_band, "none m+2s", side="left")
-    note(bx, "main model (sensitivity)")
+    hline(bx, n.main_q1_band, "no change + 2 SD", side="left")
+    note(bx, "uncorrected (check)")
 
     ax0, (ax,) = unit(
         rows[0, 1],
         "b",
-        "Q2  Did the filter shape change beyond a common gain?",
+        "Shape change: did the filter shape change, beyond a common scaling?",
         1,
-        verdict="Gate: reshape and transient above the none band, gain and SNR below.\n"
-        "FAIL: reshape and transient means stay at or below the band. Between-animal\n"
-        "offsets under none (colours) are as large as the planted effect → descriptive (§1.26).",
+        verdict="Required: reshaped and faster decay above the dashed line, halved and more "
+        "noise below.\nFAILED: reshaped and faster decay stay at or below it. Animals differ "
+        "(colours) as much under\nno change as the planted effect, so this measure is shown "
+        "but not tested.",
         **k1u,
     )
-    sch_kernels(ax0, kernel(T, 0.3, 0.6), "free shape vs post = g·pre")
+    sch_kernels(ax0, kernel(T, 0.3, 0.6), "free post shape vs post = scale × pre")
     k1_strip(ax, rec, tab, "Q2_reshape_ll", by_animal=True)
-    hline(ax, gates.loc["Q2_reshape_ll", "threshold"], "gate: none m+2s", side="left")
-    ax.set_ylabel("Q2 full − shared shape\n(mnat / frame × population)")
+    hline(ax, gates.loc["Q2_reshape_ll", "threshold"], "no change + 2 SD", side="left")
+    ax.set_ylabel("Fit gain, free shape − scaled\n(mnat per frame per population)")
 
     ax0, (ax, bx) = unit(
         rows[1, 0],
         "c",
-        "Q3a  Does behaviour explain less unique variance post?",
+        "Second test: does behaviour explain less of the signal on its own after surgery?",
         2,
-        verdict=f"Drift Q3a: none {sg(n.drift_q3a_none)} ± {n.drift_q3a_none_sd:.3f}, halved "
-        f"{sg(n.drift_q3a_gain)}, SNR alone {sg(n.drift_q3a_snr)}\n"
-        f"({100 * n.drift_q3a_snr_over_gain:.0f} % of halved; main "
-        f"{100 * n.main_q3a_snr_over_gain:.0f} %), reshape ≈ 0. Second test, read only against "
-        "sham.",
+        verdict=f"Drift-corrected: no change {sg(n.drift_q3a_none)} ± "
+        f"{n.drift_q3a_none_sd:.3f}, halved {sg(n.drift_q3a_gain)}, more noise alone "
+        f"{sg(n.drift_q3a_snr)}\n({100 * n.drift_q3a_snr_over_gain:.0f} % of halved; uncorrected "
+        f"{100 * n.main_q3a_snr_over_gain:.0f} %), reshaped ≈ 0. Run only if the main test is "
+        "positive,\nand read only as GDX against sham (noise moves it too).",
         **pair,
         **k1u,
     )
     sch_q3a(ax0)
     k1_strip(ax, rec_d, tab_d, "Q3a_delta_u_behaviour", rotation=55)
     hline(ax, 0.0, "", ls=":")
-    ax.set_ylabel("Q3a Δ unique R²\n(behaviour block)")
-    note(ax, "drift variant (confirmatory)")
+    ax.set_ylabel("Δ R² explained only by\nbehaviour (post − pre)")
+    note(ax, "drift-corrected (test)")
     k1_strip(bx, rec, tab, "Q3a_delta_u_behaviour", color=GREY, rotation=55)
     hline(bx, 0.0, "", ls=":")
-    note(bx, "main model (sensitivity)")
+    note(bx, "uncorrected (check)")
 
     ax0, (ax,) = unit(
         rows[1, 1],
         "d",
-        "Q4  Are post responses more transient (decay rate λ)?",
+        "Decay: do responses die out faster after surgery (decay rate λ)?",
         1,
-        verdict=f"Gate: |none, gain, SNR| ≤ {sm.Q4_BOUND} and transient ≥ {sm.Q4_TRANSIENT_MIN}. "
-        f"FAIL: gain mean {sg(n.q4_gain_mean)},\nwithin MC noise (SE ≈ {n.q4_gain_se:.2f}); "
-        f"λ on a {n.q4_lambda_step:.1f} grid (points offset where tied).\nBlind to a "
-        f"level-only persistence change (state persist. {sg(n.q4_persist_mean, 2)})"
-        " → descriptive (§1.26).",
+        verdict=f"Required: no change, halved and more noise inside ±{sm.Q4_BOUND} (grey), "
+        f"faster decay ≥ {sm.Q4_TRANSIENT_MIN}.\nFAILED: halved mean {sg(n.q4_gain_mean)}, "
+        f"within simulation noise (SE ≈ {n.q4_gain_se:.2f}); λ on a {n.q4_lambda_step:.1f} "
+        "grid\n(points offset where tied). Misses a change in state level only "
+        f"({sg(n.q4_persist_mean, 2)}), so shown but not tested.",
         **k1u,
     )
     sch_q4(ax0)
     k1_strip(ax, rec, tab, "Q4_joint_lambda", grid=True)
     ax.axhspan(-sm.Q4_BOUND, sm.Q4_BOUND, color=GREY, alpha=0.18, lw=0, zorder=0)
-    hline(ax, sm.Q4_TRANSIENT_MIN, f"transient ≥ {sm.Q4_TRANSIENT_MIN}", side="left")
-    ax.set_ylabel("Q4 joint λ* (s$^{-1}$)")
+    hline(ax, sm.Q4_TRANSIENT_MIN, "required for faster decay", side="left")
+    ax.set_ylabel("Best-fitting decay rate λ\n(s$^{-1}$)")
 
     ax0, (ax,) = unit(
         rows[2, 0],
         "e",
-        "Test  Does the exact permutation test hold α when SDs differ?",
+        "Statistics: is the GDX-vs-sham test valid when the groups' spreads differ?",
         1,
-        verdict=f"Welch barely changes the one-sided level ({n.lvl1_mean_r2:.3f}→"
+        verdict=f"Welch barely changes the one-sided rate ({n.lvl1_mean_r2:.3f}→"
         f"{n.lvl1_welch_r2:.3f} at ratio 2, {n.lvl1_mean_r3:.3f}→{n.lvl1_welch_r3:.3f}\nat 3; "
-        f"MC SE ≈ {n.mc_se:.3f}). It removes {100 * n.ex2_reduction_normal_r2:.0f}–"
+        f"simulation SE ≈ {n.mc_se:.3f}). It removes {100 * n.ex2_reduction_normal_r2:.0f}–"
         f"{100 * n.ex2_reduction_normal_r3:.0f}% of the two-sided excess (normal;\n"
-        f"{100 * n.ex2_reduction_t3_r3:.0f}–{100 * n.ex2_reduction_t3_r2:.0f}% t(3)) at a "
-        f"two-sided power cost (2-SD shift: {n.pow2_mean_r2:.2f}→{n.pow2_welch_r2:.2f} at 2,\n"
-        f"{n.pow2_mean_r3:.2f}→{n.pow2_welch_r3:.2f} at 3). Q1 is reported with its one-sided "
-        "level (§1.32).",
+        f"{100 * n.ex2_reduction_t3_r3:.0f}–{100 * n.ex2_reduction_t3_r2:.0f}% heavy-tailed) "
+        f"at a power cost (2-SD shift: {n.pow2_mean_r2:.2f}→{n.pow2_welch_r2:.2f} at 2,\n"
+        f"{n.pow2_mean_r3:.2f}→{n.pow2_welch_r3:.2f} at 3). The main test is one-sided; its "
+        "rate is reported with it.",
         **k1u,
     )
     sch_test(ax0)
@@ -508,19 +538,20 @@ def fig_k1(res: Path, out: Path) -> list[str]:
                 ms=3,
                 mfc="none" if hollow else c,
                 mec=c,
-                label=f"{stat}, {'one' if alt == 'greater' else 'two'}-sided"
+                label=f"{'Welch t' if stat == 'welch' else 'mean difference'}, "
+                f"{'one' if alt == 'greater' else 'two'}-sided"
                 if dist == "normal"
                 else None,
             )
     hline(ax, 0.05, "α = 0.05", ls=":", side="left")
     ax.set_xticks([0.5, 1, 2, 3])
     ax.set_xlabel("sham SD / GDX SD")
-    ax.set_ylabel("type I rate")
+    ax.set_ylabel("false-positive rate")
     ax.legend(frameon=False, fontsize=5, loc="upper left", handlelength=1.8)
     ax.text(
         0.98,
         0.03,
-        f"filled: normal; open: t(3)\n{n.n_reps:.0f} replicates",
+        f"filled: normal noise; open: heavy-tailed\n{n.n_reps:.0f} simulated datasets each",
         transform=ax.transAxes,
         fontsize=5,
         ha="right",
@@ -531,7 +562,7 @@ def fig_k1(res: Path, out: Path) -> list[str]:
     ax0, (ax,) = unit(
         rows[2, 1],
         "f",
-        "Drift  Does removing slow drift predict held-out activity better on a common target?",
+        "Model choice: does removing slow drift predict held-out activity better?",
         1,
         verdict=drift_verdict(sup),
         **k1u,
@@ -542,10 +573,11 @@ def fig_k1(res: Path, out: Path) -> list[str]:
     bottom.text(
         0.01,
         0.55,
-        "Selected: Q1 from the drift variant, one-sided exact Welch permutation (gatekeeper) → "
-        "Q3a (drift), two-sided, only if Q1 is significant. Main model reported as sensitivity.\n"
-        "Descriptive: Q2, Q4 (main model; failed gates), Q3b (frozen). Synthetic data: 3 GDX "
-        "animals × 3 seeds per scenario, real designs, phase-randomised real residuals.",
+        SCEN_KEY + "\nOutcome: the main test (a) uses the drift-corrected model, one-sided exact "
+        "Welch permutation test, GDX vs sham (e); the second test (c) runs\nonly if it is "
+        "positive. The uncorrected model is reported as a check. Shape change (b) and decay (d) "
+        "failed their checks and are shown,\nnot tested. Synthetic data: real behaviour and "
+        "noise structure (phase-randomised real residuals), 3 GDX animals × 3 seeds per change.",
         fontsize=5.6,
         va="center",
         ha="left",
@@ -563,28 +595,33 @@ def fig_k1(res: Path, out: Path) -> list[str]:
 
 DRIFT_SCEN = ("none", "nuisance_drift", "behavioural_slow")
 DRIFT_SHOW = (
-    ("fast: drift - primary", "Δ fast", C1),
-    ("raw: drift - primary", "Δ raw", C2),
-    ("raw: drift - primary_nohc", "drift − primary w/o home const. (raw)", C3),
+    ("fast: drift - primary", "fast signal (drift removed)", C1),
+    ("raw: drift - primary", "raw signal", C2),
+    ("raw: drift - primary_nohc", "raw, vs uncorrected w/o home offset", C3),
 )
+DRIFT_TICKS = {
+    "none": "no drift\nadded",
+    "nuisance_drift": "unrelated\nslow drift",
+    "behavioural_slow": "slow signal\nfrom behaviour",
+}
 
 
 def drift_verdict(sup: Path) -> str:
     """Declared expectation and, once run, the per-scenario rule outcome."""
     head = (
-        "Declared: none → rule C; nuisance drift → drift adopted; behavioural slow →\n"
-        "primary kept. Both models scored on the drift-residualised (fast) and the raw\n"
+        "Expected: no drift added → keep uncorrected; unrelated drift → drift-corrected;\n"
+        "slow behavioural signal → keep uncorrected. Both models scored on the fast and raw\n"
         "held-out signal."
     )
     f = sup / "drift_sim_outcomes.csv"
     if not f.exists():
         return head + " Simulation pending."
     return (
-        "Declared gates: none → keep main (C); nuisance drift → adopt drift; behavioural slow\n"
-        "→ keep main. Observed: none → A, drift (0/3); nuisance → B, main kept (0/3);\n"
-        "behavioural slow → B, drift (0/3). All gates fail, so the comparison is not used to\n"
-        "choose (§1.55). Without any added drift, the real slow noise in the residuals already\n"
-        "makes drift more accurate on both targets." + drift_real(sup.parent)
+        "Expected: no drift added → keep uncorrected; unrelated drift → drift-corrected; "
+        "slow\nbehavioural signal → keep uncorrected. Observed: the decision rule picked the "
+        "expected model\nin 0 of 3 seeds in every case, so the simulation could not validate the "
+        "rule. Even with\nno drift added, the real slow noise already makes drift correction "
+        "more accurate (left)." + drift_real(sup.parent)
     )
 
 
@@ -594,10 +631,10 @@ def drift_real(res: Path) -> str:
     if not f.exists():
         return ""
     d = pd.read_csv(f).set_index("contrast").loc["fast: drift - primary"]
-    main = "drift" if d.adopted == "drift" else "main"
+    main = "drift-corrected" if d.adopted == "drift" else "uncorrected"
     return (
-        f"\nReal data then followed rule {d.rule} to {main} (fast {sg(d['mean'])}, "
-        f"{d.n_pos:.0f}/{d.n:.0f} mice); Jorge adopted drift (§1.56)."
+        f"\nReal data: the rule picked {main} (fast signal {sg(d['mean'])} R², better in "
+        f"{d.n_pos:.0f}/{d.n:.0f} mice); adopted."
     )
 
 
@@ -617,20 +654,21 @@ def drift_panel(ax, sup: Path) -> None:
             ax.vlines(x, g.ci_lo, g.ci_hi, color=col, lw=0.5, alpha=0.7, zorder=2)
             ax.scatter(x, g["mean"], s=6, color=col, zorder=3)
     hline(ax, 0, "", ls=":")
-    ax.set_xticks(range(len(DRIFT_SCEN)), [s.replace("_", "\n") for s in DRIFT_SCEN], fontsize=5)
+    ax.set_xticks(range(len(DRIFT_SCEN)), [DRIFT_TICKS[s] for s in DRIFT_SCEN], fontsize=5)
     ax.set_xlim(-0.6, len(DRIFT_SCEN) - 0.4)
     for _c, lab, col in DRIFT_SHOW:
         ax.scatter([], [], s=6, color=col, label=lab)
     ax.legend(
         frameon=False,
         fontsize=5,
-        loc="lower center",
-        bbox_to_anchor=(0.4, 1.0),
-        ncol=3,
+        loc="upper right",
+        ncol=1,
         handletextpad=0.2,
         columnspacing=0.6,
     )
-    ax.set_ylabel("Δ held-out R² per seed\n(95% CI)")
+    lo, hi = ax.get_ylim()
+    ax.set_ylim(lo, hi + 0.55 * (hi - lo))  # room for the legend
+    ax.set_ylabel("Δ held-out R², drift-corrected\n− uncorrected (seed, 95% CI)")
 
 
 # ------------------------------------------------------------------ K > 1 --
@@ -656,15 +694,15 @@ def fig_k2(res: Path, out: Path) -> list[str]:
     majority = n.r2_majority
 
     def verdict(s: str, noise: str) -> str:
-        return sm.verdict_text(counts, s, noise)
+        return plain_verdict(counts, s, noise)
 
     def pair(set_name: str, metric: str) -> pd.DataFrame:
         return paired[(paired.set == set_name) & (paired.metric == metric)]
 
     caveat = (
-        "Seeds share one truth fit, fold and design (effective n ≈ 1 truth: the margin is the\n"
-        "informative number). Sims: max of 5 shifts on fold 1; the real rule: max of 20 shifts "
-        "over 3 folds."
+        "Seeds share one simulated truth, fold and design, so they are near-replicates: the "
+        "margin\nis the informative number. Null here: max of 5 shifts on 1 fold (real data: "
+        "20 shifts, 3 folds)."
     )
     fig = plt.figure(figsize=(183 * MM, 268 * MM))
     rows = fig.subfigures(6, 1, height_ratios=[1.15, 1.15, 1, 1, 1, 1.05], hspace=0.02)
@@ -677,12 +715,14 @@ def fig_k2(res: Path, out: Path) -> list[str]:
     ax0, (ax, bx) = unit(
         r0[0],
         "a",
-        "R1  With no states, does K > 1 still win?",
+        "Negative control: with one state in the data, does a 2-state model still fit better?",
         2,
         [0.7, 1, 1],
-        verdict="E2/E3 gains are large on data with one state → not a test. "
-        f"C1 − C3 max per seed\n{sg(n.r1_margin_lo, 4)} to {sg(n.r1_margin_hi, 4)}; "
-        f"{verdict('r1', 'diag')}.\n" + caveat,
+        verdict="Yes (left), so 2 vs 1 states is not a valid test. The state test (right: "
+        "held-out gain from\nseparate vs shared filters per state) stays below its null in "
+        "every seed (margin "
+        f"{sg(n.r1_margin_lo, 4)} to\n{sg(n.r1_margin_hi, 4)}); {verdict('r1', 'diag')}.\n"
+        + caveat,
         **half,
     )
     sch_states(ax0, "truth: one state", two=False)
@@ -690,109 +730,124 @@ def fig_k2(res: Path, out: Path) -> list[str]:
     strip(ax, 0, g.e2_gain_K2, C1, 1)
     strip(ax, 1, g.e3_gain_K2, C1, 2)
     hline(ax, 0, "", ls=":")
-    ax.set_xticks([0, 1], ["E2", "E3"])
+    ax.set_xticks([0, 1], ["one-step\nahead", "state-\naveraged"], fontsize=5)
     ax.set_xlim(-0.6, 1.6)
-    ax.set_ylabel("K=2 − K=1\n(nat / frame·output)")
+    ax.set_ylabel("Δ fit (nat / frame / pop.)")
+    note(ax, "2 states − 1 state")
     c1_axis(bx, gate["r1"])
 
     # b: R1u + covariance check
     ax0, (ax, bx) = unit(
         r0[1],
         "b",
-        "R1u  Is that inflation cross-population noise correlation?",
+        "Why the false gain? Is it noise that is correlated across populations?",
         2,
         [0.7, 1, 1],
-        verdict="Destroying correlation (R1u) removes the E3 gain; a full-covariance K = 1\n"
-        "gains more than any diagonal K > 1 → states absorb correlation (§1.35).",
+        verdict="Making the noise independent removes the gain (middle). Modelling the "
+        "correlation\ndirectly in a 1-state model gains more than adding states (right): the "
+        "extra states\nsoak up correlated noise.",
         **half,
     )
-    sch_corr(ax0, "R1 vs R1u residuals", [(0.42, 0.16, "R1", C1), (0.3, 0.3, "R1u", C2)])
+    sch_corr(
+        ax0,
+        "simulated noise",
+        [(0.42, 0.16, "real-like", C1), (0.3, 0.3, "indep.", C2)],
+    )
     for i, (s, c) in enumerate((("r1", C1), ("r1u", C2))):
         strip(ax, i, gains[(gains.set == s) & (gains.noise == "diag")].e3_gain_K2, c, i)
     hline(ax, 0, "", ls=":")
-    ax.set_xticks([0, 1], ["R1\n(10 seeds)", "R1u\n(1)"])
+    ax.set_xticks([0, 1], ["real-like\n(10 seeds)", "indep.\n(1 seed)"], fontsize=5)
     ax.set_xlim(-0.6, 1.6)
-    ax.set_ylabel("E3 gain, K=2 − K=1\n(nat / frame·output)")
-    labs = {"real": "real", "r1:0": "R1", "r1u:0": "R1u"}
+    ax.set_ylabel("Δ fit (nat / frame / pop.)")
+    note(ax, "2 states − 1, state-averaged")
+    labs = {"real": "real\ndata", "r1:0": "corr.\nsim.", "r1u:0": "indep.\nsim."}
     bx.bar(range(len(cov)), cov.full_minus_diag, color=[INK2, C1, C2], width=0.6)
     bx.set_xticks(range(len(cov)), [labs.get(d, d) for d in cov.data])
     hline(bx, 0, "", ls=":")
-    bx.set_ylabel("K = 1 full − diagonal cov.\n(nat / frame·output)")
+    bx.set_ylabel("Δ fit (nat / frame / pop.)")
+    note(bx, "1 state: full − indep. noise")
 
     # c: R2 planted K = 2
     ax0, (ax, bx) = unit(
         r1[0],
         "c",
-        "R2  Can C1 detect state filters of the real-data size?",
+        "Positive control: does the state test find two states with real-sized filter "
+        "differences?",
         2,
         [0.7, 1, 1],
-        verdict=f"C1 − C3 max per seed {sg(n.r2_margin_lo, 4)} to {sg(n.r2_margin_hi, 4)}; "
-        f"{verdict('r2', 'diag')}.\nState decoding imperfect: per-state filters only coarse.\n"
-        + caveat,
+        verdict="State test above its null in every seed (margin "
+        f"{sg(n.r2_margin_lo, 4)} to {sg(n.r2_margin_hi, 4)});\n{verdict('r2', 'diag')}. "
+        "States are decoded only partly (right),\nso per-state filters are coarse. "
+        "Seeds are near-replicates, as in a.",
         **half,
     )
-    sch_states(ax0, "truth: K = 2 from real pre fit", two=True)
+    sch_states(ax0, "truth: 2 states\n(from a real fit)", two=True)
     c1_axis(ax, gate["r2"])
     rg = gate["r2"]
     for i, col in enumerate(("r2_state_acc", "r2_filter_corr", "r2_diff_corr")):
         strip(bx, i, rg[col], C1, 10 + i)
-    hline(bx, majority, f"majority {majority:.2f}", ls=":", side="left")
-    bx.set_xticks([0, 1, 2], ["state\nacc.", "filter\ncorr.", "$\\Delta W$\ncorr."])
+    hline(bx, majority, f"always guess one state ({majority:.2f})", ls=":", side="left")
+    bx.set_xticks([0, 1, 2], ["state\ndecoding", "filters", "filter\ndifference"], fontsize=5)
     bx.set_xlim(-0.6, 2.6)
     bx.set_ylim(0, 1)
+    bx.set_ylabel("recovery of truth\n(acc. / corr.)")
 
     # d: R2-init (factor noise)
     ax0, (ax, bx) = unit(
         r1[1],
         "d",
-        "R2-init  Is the factor-noise failure an optimisation trap?",
+        "Low-rank noise loses the states (g): is the fit just stuck?",
         2,
-        [0.7, 1, 1],
-        verdict=f"Warm starts (truth or diagonal fit) end {n.r2init_dll_lo:.1f}–"
-        f"{n.r2init_dll_hi:.1f}$\\times10^5$ nats below the default fit. EM is monotone,\n"
-        "so warm start LL < warm end < default: from the planted states the likelihood climbs "
-        f"away\nfrom them, ending at {n.r2init_acc_lo:.2f}–{n.r2init_acc_hi:.2f} accuracy = "
-        f"the majority baseline ({majority:.2f}). Factors preferred (§1.41).",
+        [0.6, 1, 1.2],
+        verdict=f"Started at the truth or the independent-noise fit, the low-rank fit ends "
+        f"{n.r2init_dll_lo:.1f}–{n.r2init_dll_hi:.1f}$\\times10^5$\nnats below its default "
+        "fit (left). The fit only climbs, so it moves away from the planted states\nand ends "
+        f"at {n.r2init_acc_lo:.2f}–{n.r2init_acc_hi:.2f} accuracy, the always-guess baseline "
+        "(right). Not stuck: the low-rank noise\nmodel genuinely prefers to explain the states "
+        "away.",
         **half,
     )
     sch_landscape(ax0)
     for i, init in enumerate(("default", "diag", "oracle")):
         d = r2init[r2init.init == init]
         strip(ax, i, d.dll_vs_best_default / 1e5, [GREY, C1, C2][i], 20 + i)
-    ax.set_xticks([0, 1, 2], ["default", "diag\nwarm", "oracle\nwarm"])
+    ax.set_xticks([0, 1, 2], ["default", "from\nindep.\nfit", "from\ntruth"], fontsize=5)
     ax.set_xlim(-0.6, 2.6)
-    ax.set_ylabel("train LL − best default\n($10^5$ nats)")
+    ax.set_ylabel("training fit vs\ndefault ($10^5$ nats)")
     acc = pair("r2", "r2_state_acc")
     acc = acc[acc.sim.isin([f"r2:{s}" for s in r2init.seed.unique()])]
     strip(bx, 0, acc["diag"], C1, 31)
     strip(bx, 1, r2init[r2init.init != "default"].state_acc, C2, 30)
     strip(bx, 2, acc["fa5"], GREY, 32)
-    hline(bx, majority, f"majority {majority:.2f}", ls=":", side="left")
-    bx.set_xticks([0, 1, 2], ["diag", "fa5\nwarm", "fa5\ndflt"])
+    hline(bx, majority, f"always guess ({majority:.2f})", ls=":", side="left")
+    bx.set_xticks(
+        [0, 1, 2], ["indep.\nnoise", "low-rank:\ngood start", "low-rank:\ndefault"], fontsize=4.5
+    )
     bx.set_xlim(-0.6, 2.6)
     bx.set_ylim(0.4, 0.9)
-    bx.set_ylabel("state accuracy\n(seeds 0–2)")
+    bx.set_ylabel("state decoding\naccuracy (seeds 0–2)")
 
     # e: R3 occupancy
     ax0, (ax, bx, cx) = unit(
         rows[2],
         "e",
-        "R3  Is a pure occupancy shift detected, and kept out of M-b (phase-specific weights)?",
+        "Occupancy: is a pure change in time spent per state found, and not mistaken for a "
+        "filter change?",
         3,
         [0.55, 1, 1, 1],
         bottom=0.3,
-        verdict=f"Diagonal noise — {verdict('r3', 'diag')}.  "
-        "Occupancy is detected but attenuated (middle);\n"
-        "M-b − M-a also moves with occupancy → M-a vs M-b cannot be read as reshaping.",
+        verdict=f"{verdict('r3', 'diag')}. The shift is found but underestimated (middle).\n"
+        "Letting filters differ pre/post also improves the fit when only occupancy changed "
+        "(right), so that comparison cannot be read as reshaping.",
     )
     sch_occupancy(ax0)
     rg = gate["r3"]
     seeds_pair(ax, 0, rg.twin_r3_dpi, rg.r3_dpi, GREY, C1)
-    hline(ax, rg.thr_G1.iloc[0], "G1: max twin", side="left")
-    ax.set_xticks([-0.2, 0.2], ["twin", "R3"])
+    hline(ax, rg.thr_G1.iloc[0], "max of controls", side="left")
+    ax.set_xticks([-0.2, 0.2], ["control", "shift\nplanted"])
     ax.set_xlim(-0.6, 0.6)
-    ax.set_ylabel("$\\Delta\\hat{\\pi}$ (post − pre)")
-    note(ax, "G1 detection")
+    ax.set_ylabel("Δ fitted time in state 2\n(post − pre)")
+    note(ax, "shift found?")
     for j, (fit, true) in enumerate(
         (("r3_occ_pre", "r3_true_occ_pre"), ("r3_occ_post", "r3_true_occ_post"))
     ):
@@ -801,17 +856,17 @@ def fig_k2(res: Path, out: Path) -> list[str]:
     bx.set_xticks([0, 1], ["pre", "post"])
     bx.set_xlim(-0.6, 1.6)
     bx.set_ylim(0.2, 0.7)
-    bx.set_ylabel("occupancy of k*")
-    bx.scatter([], [], s=5, facecolor="none", edgecolor=GREY, label="true (realised)")
-    bx.scatter([], [], s=5, color=C1, label="fitted (held-out posterior)")
+    bx.set_ylabel("fraction of time in state 2")
+    bx.scatter([], [], s=5, facecolor="none", edgecolor=GREY, label="true")
+    bx.scatter([], [], s=5, color=C1, label="fitted (held-out days)")
     bx.legend(frameon=False, fontsize=5, loc="lower right")
-    note(bx, "attenuation")
+    note(bx, "found, but underestimated")
     seeds_pair(cx, 0, rg.twin_mb_ma_K2 * 1e3, rg.mb_ma_K2 * 1e3, GREY, C1)
-    hline(cx, rg.thr_G2.iloc[0] * 1e3, "G2: max twin", side="left")
-    cx.set_xticks([-0.2, 0.2], ["twin", "R3"])
+    hline(cx, rg.thr_G2.iloc[0] * 1e3, "max of controls", side="left")
+    cx.set_xticks([-0.2, 0.2], ["control", "shift\nplanted"])
     cx.set_xlim(-0.6, 0.6)
-    cx.set_ylabel("M-b − M-a, K = 2\n(mnat / frame·output)")
-    note(cx, "G2 attribution")
+    cx.set_ylabel(FILTER_REFIT_LABEL)
+    note(cx, "gain from refitting filters post")
 
     # f: R4 correlation change
     up = corr[corr.ratio > 1].sort_values("ratio", ascending=False)
@@ -819,85 +874,90 @@ def fig_k2(res: Path, out: Path) -> list[str]:
     ax0, (ax, bx, cx) = unit(
         rows[3],
         "f",
-        "R4  Does a pre/post change in noise correlation look like occupancy or reshaping?",
+        "Noise correlation: does a pre/post change in correlated noise look like an occupancy "
+        "or filter change?",
         3,
         [0.55, 1, 1, 1],
         bottom=0.3,
-        verdict=f"Diagonal noise — {verdict('r4', 'diag')}.  Only a decrease was simulated;\n"
-        f"{n.corr_n_increase:.0f} animals increase ({ups}). M-a vs M-b is not robust to a "
-        "correlation change.",
+        verdict=f"{verdict('r4', 'diag')}. Only a decrease was simulated;\n"
+        f"{n.corr_n_increase:.0f} real animals show an increase ({ups}). The filters fixed vs "
+        "refit comparison is not robust to a correlation change.",
     )
-    sch_corr(ax0, "post covariance × 0.5", [(0.44, 0.14, "pre", C1), (0.38, 0.26, "post", C2)])
+    sch_corr(
+        ax0, "post noise correlation × 0.5", [(0.44, 0.14, "pre", C1), (0.38, 0.26, "post", C2)]
+    )
     rg = gate["r4"]
     seeds_pair(ax, 0, rg.twin_abs_dpi, rg.abs_dpi, GREY, C1)
-    hline(ax, rg.thr_G1.iloc[0], "G1: max twin", side="left")
-    ax.set_xticks([-0.2, 0.2], ["twin", "R4"])
+    hline(ax, rg.thr_G1.iloc[0], "max of controls", side="left")
+    ax.set_xticks([-0.2, 0.2], ["control", "correlation\nchanged"])
     ax.set_xlim(-0.6, 0.6)
-    ax.set_ylabel("$|\\Delta\\hat{\\pi}|$")
-    note(ax, "G1 no spurious occupancy")
+    ax.set_ylabel("|Δ fitted time in state 2|")
+    note(ax, "no false occupancy shift?")
     seeds_pair(bx, 0, rg.twin_mb_ma_K2 * 1e3, rg.mb_ma_K2 * 1e3, GREY, C1)
-    hline(bx, rg.thr_G2.iloc[0] * 1e3, "G2: max twin", side="left")
-    bx.set_xticks([-0.2, 0.2], ["twin", "R4"])
+    hline(bx, rg.thr_G2.iloc[0] * 1e3, "max of controls", side="left")
+    bx.set_xticks([-0.2, 0.2], ["control", "correlation\nchanged"])
     bx.set_xlim(-0.6, 0.6)
-    bx.set_ylabel("M-b − M-a, K = 2\n(mnat / frame·output)")
-    note(bx, "G2 no leak into M-b")
-    for grp, col, mk, lab in (("gdx", INK2, "o", "GDX"), ("testosterone", C2, "D", "T")):
+    bx.set_ylabel(FILTER_REFIT_LABEL)
+    note(bx, "gain from refitting filters post")
+    for grp, col, mk, lab in (("gdx", INK2, "o", "GDX"), ("testosterone", C2, "D", "Testo.")):
         sel = corr.group == grp
         cx.scatter(
             np.flatnonzero(sel), corr.ratio[sel], s=8, color=col, marker=mk, zorder=3, label=lab
         )
     cx.set_xticks(range(len(corr)), corr.animal, rotation=60, fontsize=5)
-    hline(cx, 0.5, "planted ρ = 0.5 (|corr| ratio ≈ ρ, approximate)", ls="--", side="left")
+    hline(cx, 0.5, "simulated change (≈ 0.5)", ls="--", side="left")
     hline(cx, 1.0, "", ls=":")
     cx.set_ylim(0.15, 1.25)
-    cx.set_ylabel("real post / pre\nmean |residual corr.|")
+    cx.set_ylabel("post / pre mean |noise\ncorrelation| (real data)")
     cx.legend(frameon=False, fontsize=5, loc="lower right", handletextpad=0.2)
-    note(cx, "real data, K = 1 residuals")
+    note(cx, "real data, 1-state model residuals")
 
     # g: factor noise
     ax0, (ax, bx, cx) = unit(
         rows[4],
         "g",
-        "fa5  Does low-rank (factor) noise remove the inflation without absorbing the states?",
+        "Noise model: does low-rank noise remove the false gain without also erasing real states?",
         3,
         [0.55, 1, 1, 1],
-        bottom=0.3,
-        verdict=f"Factor noise — R1 {verdict('r1', 'fa5')}; R2 {verdict('r2', 'fa5')};\n"
-        f"R3 {verdict('r3', 'fa5')}; R4 {verdict('r4', 'fa5')}.",
+        bottom=0.36,
+        verdict=f"Low-rank noise. One state (a): {verdict('r1', 'fa5')}. Two states (c): "
+        f"{verdict('r2', 'fa5')}.\nOccupancy (e): {verdict('r3', 'fa5')}.\n"
+        f"Noise correlation (f): {verdict('r4', 'fa5')}.",
     )
     sch_factor(ax0)
     for i, s in enumerate(("r1", "r2")):
         pr = pair(s, "e3_gain_K2")
         seeds_pair(ax, i, pr["diag"], pr["fa5"], C1, C2)
-    ax.set_xticks([0, 1], ["R1 (null)", "R2 (K = 2)"])
+    ax.set_xticks([0, 1], ["one state\n(a)", "two states\n(c)"])
     ax.set_xlim(-0.6, 1.6)
-    ax.set_ylabel("E3 gain, K=2 − K=1\n(nat / frame·output)")
+    ax.set_ylabel("Δ fit, 2 states − 1\n(nat / frame / pop.)")
     hline(ax, 0, "", ls=":")
-    ax.scatter([], [], s=5, color=C1, label="diagonal")
-    ax.scatter([], [], s=5, color=C2, label="factor r = 5")
+    ax.scatter([], [], s=5, color=C1, label="independent noise")
+    ax.scatter([], [], s=5, color=C2, label="low-rank noise")
     ax.legend(frameon=False, fontsize=5, loc="upper right")
-    note(ax, "inflation removed")
+    note(ax, "false gain removed (state-averaged)")
     for i, met in enumerate(("r2_state_acc", "r2_diff_corr")):
         pr = pair("r2", met)
         seeds_pair(bx, i, pr["diag"], pr["fa5"], C1, C2)
-    hline(bx, majority, f"majority {majority:.2f}", ls=":", side="left")
-    bx.set_xticks([0, 1], ["state\naccuracy", "$W_1-W_2$\ncorr."])
+    hline(bx, majority, f"always guess ({majority:.2f})", ls=":", side="left")
+    bx.set_xticks([0, 1], ["state\ndecoding", "filter\ndifference"])
     bx.set_xlim(-0.6, 1.6)
     bx.set_ylim(-0.05, 1)
-    note(bx, "R2: planted states lost")
+    bx.set_ylabel("recovery of truth\n(acc. / corr.)")
+    note(bx, "but real states are lost (c)")
     for i, (s, met) in enumerate((("r3", "r3_dpi"), ("r4", "abs_dpi"))):
         pr = pair(s, met)
         seeds_pair(cx, i, pr["diag"], pr["fa5"], C1, C2)
-    cx.set_xticks([0, 1], ["R3 $\\Delta\\hat{\\pi}$", "R4 $|\\Delta\\hat{\\pi}|$"])
+    cx.set_xticks([0, 1], ["shift planted\n(e)", "correlation\nchanged (f)"])
     cx.set_xlim(-0.6, 1.6)
-    cx.set_ylabel("occupancy shift")
-    note(cx, "R3 signal shrinks, R4 noise grows")
+    cx.set_ylabel("|Δ fitted time in state 2|")
+    note(cx, "real shift shrinks, false shift grows")
 
     # h: R5 filter change only
     ax0, (ax,) = unit(
         r5[0],
         "h",
-        "R5  Does a filter change alone appear as an occupancy shift?",
+        "Filter change only: does it show up as an occupancy shift?",
         1,
         [0.8, 1],
         verdict=r5_verdict(sup),
@@ -911,19 +971,22 @@ def fig_k2(res: Path, out: Path) -> list[str]:
     r5[1].text(
         0.02,
         0.5,
-        "Selected (switching linear-Gaussian regression,\n"
-        "input-driven HMM with Gaussian emissions; §1.21a, §1.38, §1.41):\n"
-        "• diagonal noise per animal × phase × state;\n"
-        "• state test = C1 (free − shared weights, held-out E2) beyond\n"
-        "  its C3 shifted-X null, never K > 1 vs K = 1 on E2/E3;\n"
-        "• no occupancy reading: a filter change alone (R5, h) moves\n"
-        "  the fitted occupancy, so the pre/post phase difference is\n"
-        "  reported only as such (§1.57);\n"
-        "• M-a vs M-b not interpreted; factor noise not used.\n"
-        "Synthetic data: 10 seeds per set, outer fold 1, real designs\n"
-        "(sham post not read), phase-randomised real residuals;\n"
-        "3 restarts (K > 1), 5 C3 shifts (§1.31). Gate rule (R3–R5):\n"
-        "pass in ≥ 8 of 10 seeds against the paired twins' max.",
+        "Selected: switching linear-Gaussian regression (input-\n"
+        "driven HMM with Gaussian emissions), hidden states that\n"
+        "each have their own behaviour → activity filters.\n"
+        "• Noise independent across populations, per animal,\n"
+        "  phase and state (low-rank noise erases states, g).\n"
+        "• State test: held-out one-step prediction with separate\n"
+        "  vs shared filters per state, against nulls in which\n"
+        "  behaviour is time-shifted (a, c). Never 2 vs 1 states\n"
+        "  directly: that gains even without states (a, b).\n"
+        "• Time spent per state is reported as a pre/post\n"
+        "  difference only: a filter change alone moves it (h).\n"
+        "• Filters fixed vs refit pre/post is not interpreted (e, f).\n"
+        "Synthetic data: real behaviour and noise structure, 10 seeds\n"
+        "per test, one fold, 3 restarts per fit, 5 shifted nulls.\n"
+        "Control = the same simulation without the planted\n"
+        "change; a check passes in ≥ 8 of 10 seeds.",
         fontsize=5.6,
         va="center",
         ha="left",
@@ -939,7 +1002,7 @@ def fig_k2(res: Path, out: Path) -> list[str]:
 
 
 def sch_r5(ax) -> None:
-    sch_frame(ax, "occupancy fixed, post filters change")
+    sch_frame(ax, "time per state fixed, post filters change")
     for i, lab in enumerate(("pre", "post")):
         x = 0.05 + i * 0.32
         ax.add_patch(Rectangle((x, 0.35), 0.24, 0.35, fc=C1, ec="white", lw=0.8))
@@ -950,39 +1013,41 @@ def sch_r5(ax) -> None:
     ax.plot(xx, 0.1 + 0.6 * kernel(tt), color=C1, lw=0.9)
     ax.plot(xx, 0.1 + 0.3 * kernel(tt), color=C2, lw=0.9, ls="--")
     ax.plot(xx, 0.1 + 0.6 * kernel(tt, 0.3, 0.6), color=C3, lw=0.9, ls=":")
-    ax.text(0.97, 0.0, "pre / ×0.5 /\nreshaped", fontsize=5, ha="center", va="top")
+    ax.text(0.97, 0.0, "pre / halved /\nreshaped", fontsize=5, ha="center", va="top")
     ax.set_xlim(0, 1.25)
     ax.set_ylim(-0.25, 1.05)
 
 
 def r5_verdict(sup: Path) -> str:
     f = sup / "k2_r5_counts.csv"
-    head = "Gate (§1.54): $|\\Delta\\hat{\\pi}|$ at or below the twin max in ≥ 8 of 10 seeds."
+    head = "Required: shift at or below the controls' max in ≥ 8 of 10 seeds."
     if not f.exists():
         return head + "\nPending."
     c = pd.read_csv(f)
+    names = {"r5g": "halved filters", "r5r": "reshaped filters"}
     return (
         head
         + "\n"
         + "; ".join(
-            f"{r.kind}: {r.n_true}/{r.n} {'pass' if r.passed else 'FAIL'}"
+            f"{names.get(r.kind, r.kind)}: {r.n_true}/{r.n} {'pass' if r.passed else 'FAILED'}"
             + (f" ({r.n_undetermined} undetermined)" if r.n_undetermined else "")
             for r in c.itertuples()
         )
+        + ".\nSo a pre/post difference in time per state is not read as a state change."
     )
 
 
 def r5_panel(ax, path: Path, n: pd.Series) -> None:
     if not path.exists():
-        pending(ax, "latent_r5_gate.csv (§1.54)")
+        pending(ax, "latent_r5_gate.csv")
         return
     d = pd.read_csv(path)
-    kinds = (("r5g", "filters ×0.5"), ("r5r", "reshaped"))
+    kinds = (("r5g", "filters\nhalved"), ("r5r", "filters\nreshaped"))
     ax.axhspan(n.r3_dpi_lo, n.r3_dpi_hi, color=C1, alpha=0.15, lw=0, zorder=0)
     ax.text(
         0.99,
         n.r3_dpi_hi,
-        "R3 recovered $\\Delta\\hat{\\pi}$",
+        "real shift found in e",
         transform=ax.get_yaxis_transform(),
         fontsize=5,
         color=INK2,
@@ -995,17 +1060,17 @@ def r5_panel(ax, path: Path, n: pd.Series) -> None:
             seeds_pair(ax, i, g.twin_dpi.abs(), g.abs_dpi, GREY, C2)
     thr = d.thr.dropna()
     if len(thr):
-        hline(ax, float(thr.iloc[0]), "max twin", side="left")
+        hline(ax, float(thr.iloc[0]), "max of controls", side="left")
     ax.set_xticks(range(len(kinds)), [lab for _, lab in kinds])
     ax.set_xlim(-0.6, len(kinds) - 0.4)
-    ax.set_ylabel("$|\\Delta\\hat{\\pi}|$ (twin → R5)")
+    ax.set_ylabel("|Δ fitted time in state 2|\n(control → changed)")
 
 
 def c1_axis(ax, rg: pd.DataFrame) -> None:
     """C1 at K = 2 and 3 per seed against that seed's max shifted C1(K = 2) (C3)."""
     x = np.arange(len(rg))
-    ax.scatter(x, rg.c1_K2 * 1e3, s=6, color=C1, zorder=3, label="C1 K=2")
-    ax.scatter(x, rg.c1_K3 * 1e3, s=6, color=C3, zorder=3, label="C1 K=3")
+    ax.scatter(x, rg.c1_K2 * 1e3, s=6, color=C1, zorder=3, label="2 states")
+    ax.scatter(x, rg.c1_K3 * 1e3, s=6, color=C3, zorder=3, label="3 states")
     ax.scatter(
         x,
         rg.c3_null_max * 1e3,
@@ -1014,18 +1079,18 @@ def c1_axis(ax, rg: pd.DataFrame) -> None:
         color=INK2,
         lw=1,
         zorder=2,
-        label="C3 max (5)",
+        label="null (behaviour shifted)",
     )
     hline(ax, 0, "", ls=":")
     ax.set_xticks(x, [str(i) for i in x], fontsize=5)
     ax.set_xlabel("seed")
-    ax.set_ylabel("C1 = free − shared\n(mnat / frame·output)")
+    ax.set_ylabel("state test\n(mnat / frame / pop.)")
     ax.legend(
         frameon=False,
         fontsize=5,
-        loc="lower center",
-        bbox_to_anchor=(0.66, 1.0),
-        ncol=3,
+        loc="lower right",
+        bbox_to_anchor=(1.05, 1.0),
+        ncol=2,
         handlelength=0.8,
         columnspacing=0.8,
     )

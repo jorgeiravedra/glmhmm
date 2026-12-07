@@ -39,7 +39,7 @@ from glmhmm.config import MM, set_nature_rc  # noqa: E402
 
 COHORT_ORDER = ("gdx", "sham", "testosterone")
 COL = {"gdx": "#D55E00", "sham": "#0072B2", "testosterone": "#009E73"}
-LABEL = {"gdx": "GDX", "sham": "Sham", "testosterone": "T"}
+LABEL = {"gdx": "GDX", "sham": "Sham", "testosterone": "Testo."}
 PRE_C, BLIND_C = "0.15", "0.85"
 # Example for panel D (declared rule, see legend): GDX animal with the largest
 # Q1, its included population with the largest pre R²; entries into one
@@ -71,7 +71,7 @@ def panel_schematic(ax) -> None:
             "Superclusters\nlevel + onset\n\u22120.5 to +1.5 s",
             "0.92",
         ),
-        (0.70, 0.62, 0.30, "Territory\nd_nest \u00d74\n+ home", "0.92"),
+        (0.70, 0.62, 0.30, "Territory\nnest distance\n+ home vs away", "0.92"),
     ]
     for x, y, w, txt, fc in boxes:
         ax.add_patch(
@@ -105,7 +105,7 @@ def panel_schematic(ax) -> None:
         (0.22, 0.02),
         arrowprops=dict(arrowstyle="->", lw=0.5, color="0.3", connectionstyle="arc3,rad=0.25"),
     )
-    ax.text(0.44, -0.07, "transfer, gain-only, gain + decay", ha="center", fontsize=5)
+    ax.text(0.44, -0.07, "pre filters scored on post days", ha="center", fontsize=5)
 
 
 def panel_r2_heatmap(ax, cax, per: pd.DataFrame, animals: list[str], groups: dict) -> None:
@@ -264,11 +264,19 @@ def panel_q3(ax, per_an: pd.DataFrame, drift_an: pd.DataFrame) -> None:
     ax.set_xticks([0, 1, 2])
     # §1.46-1.47: the territory term is the home vs partner session mean; Q3b is descriptive
     ax.set_xticklabels(
-        ["Q3a drift\n(test)", "Q3a main\n(sens.)", "Home vs\npartner\n(Q3b, descr.)"]
+        [
+            "Behaviour\n(drift-corr.,\n2nd test)",
+            "Behaviour\n(uncorr.,\ncheck)",
+            "Territory\n(shown\nonly)",
+        ],
+        fontsize=5,
     )
     ax.set_xlim(-0.6, 2.6)
     ax.set_ylabel("Δ unique R² (post \u2212 pre)")
-    ax.text(0.5, 1.0, "sham blinded", transform=ax.transAxes, ha="center", fontsize=5, color="0.5")
+    ax.set_title("R² explained only by each block", fontsize=5, color="0.3")
+    ax.text(
+        0.5, 0.93, "sham blinded", transform=ax.transAxes, ha="center", fontsize=5, color="0.5"
+    )
 
 
 def panel_decay(ax, prof: pd.DataFrame, groups: dict) -> None:
@@ -289,6 +297,7 @@ def panel_decay(ax, prof: pd.DataFrame, groups: dict) -> None:
     ax.axhline(0, color="0.6", lw=0.4)
     ax.set_xlabel("Decay rate λ applied to source filters (s$^{-1}$)")
     ax.set_ylabel("ΔR² vs gain-only ($\\times 10^{-3}$)")
+    ax.set_title("pre filters with added decay, scored on post", fontsize=5, color="0.3")
     ax.plot([], [], c="0.3", lw=0.6, ls="-", label="pre → post")
     ax.plot([], [], c="0.3", lw=0.6, ls="--", label="post → pre")
     ax.legend(loc="lower left", fontsize=5)
@@ -343,15 +352,20 @@ def main() -> int:
 
     for col, (df, rc, title, letter) in enumerate(
         (
-            (drift_an, rec_d, "drift variant: confirmatory (\u00a71.56)", "E"),
-            (per_an, rec, "main model: sensitivity", "F"),
+            (
+                drift_an,
+                rec_d,
+                "R² lost when pre filters predict post\ndrift-corrected model: main test",
+                "E",
+            ),
+            (per_an, rec, "R² lost when pre filters predict post\nuncorrected model: check", "F"),
         )
     ):
         ax = fig.add_subplot(r3[col])
-        strip(ax, df, "Q1_transfer_loss", "Q1 transfer loss (ΔR²)")
-        ref_band(ax, rc, "Q1_transfer_loss", "none", "0.6", "sim. none")
-        ref_band(ax, rc, "Q1_transfer_loss", "gain", COL["gdx"], "sim. gain \u00d70.5")
-        ref_band(ax, rc, "Q1_transfer_loss", "snr", "#E69F00", "sim. SNR")
+        strip(ax, df, "Q1_transfer_loss", "Transfer loss (ΔR²)")
+        ref_band(ax, rc, "Q1_transfer_loss", "none", "0.6", "sim: no change")
+        ref_band(ax, rc, "Q1_transfer_loss", "gain", COL["gdx"], "sim: filters \u00d70.5")
+        ref_band(ax, rc, "Q1_transfer_loss", "snr", "#E69F00", "sim: more noise")
         ax.set_title(title, fontsize=5, color="0.3")
         panel(ax, letter, -0.3, 1.2)
     ax = fig.add_subplot(r3[2])
@@ -362,49 +376,61 @@ def main() -> int:
     panel_decay(ax, prof, groups)
     panel(ax, "H", -0.2, 1.25)
     ax = fig.add_subplot(r4[1])
-    strip(ax, per_an, "diag_Q4_decay_transfer", "Q4 decay asymmetry (s$^{-1}$)")
-    ref_band(ax, rec, "diag_Q4_decay_transfer", "none", "0.6", "sim. none")
-    ref_band(ax, rec, "diag_Q4_decay_transfer", "transient", COL["gdx"], "sim. transient")
+    strip(
+        ax,
+        per_an,
+        "diag_Q4_decay_transfer",
+        "Decay asymmetry (s$^{-1}$)",
+    )
+    ax.set_title("best λ, pre→post minus post→pre", fontsize=5, color="0.3")
+    ref_band(ax, rec, "diag_Q4_decay_transfer", "none", "0.6", "sim: no change")
+    ref_band(ax, rec, "diag_Q4_decay_transfer", "transient", COL["gdx"], "sim: faster decay")
     ref_band(
-        ax, rec, "diag_Q4_decay_transfer", "gain", "#E69F00", "sim. gain \u00d70.5 (artefact)"
+        ax, rec, "diag_Q4_decay_transfer", "gain", "#E69F00", "sim: filters \u00d70.5 (artefact)"
     )
     panel(ax, "I", -0.3, 1.2)
     ax = fig.add_subplot(r4[2])
     strip(ax, per_an, "behaviour_shift_auc", "Behaviour shift (AUC)", blind=False, ref=0.5)
+    ax.set_title("behaviour, post vs pre", fontsize=5, color="0.3")
     panel(ax, "J", -0.45, 1.2)
     ax = fig.add_subplot(r4[3])
     strip(ax, per_an, "raw_scale_log_ratio", "log raw SD (post/pre)")
+    ax.set_title("raw signal size", fontsize=5, color="0.3")
     panel(ax, "K", -0.55, 1.2)
 
     ax = fig.add_subplot(r5[0])
-    strip(ax, per_an, "shape_cosine", "Cross-day shape cosine", ref=1.0)
-    ref_band(ax, rec, "shape_cosine", "none", "0.6", "sim. none")
+    strip(ax, per_an, "shape_cosine", "Shape similarity (cosine)", ref=1.0)
+    ax.set_title("filter shape, pre vs post", fontsize=5, color="0.3")
+    ref_band(ax, rec, "shape_cosine", "none", "0.6", "sim: no change")
     ref_band(ax, rec, "shape_cosine", "reshape", COL["gdx"], "")
     if rec is not None and ("shape_cosine", "mean") in rec.columns:
         lo = (
             rec.loc["reshape", ("shape_cosine", "mean")]
             - rec.loc["reshape", ("shape_cosine", "std")]
         )
-        ax.text(-0.55, lo, "sim. reshape", fontsize=4.5, va="top", ha="left", color="0.35")
+        ax.text(-0.55, lo, "sim: reshaped", fontsize=4.5, va="top", ha="left", color="0.35")
     ax.set_ylim(0.7, 1.12)
     panel(ax, "L", -0.55, 1.2)
     ax = fig.add_subplot(r5[1])
-    strip(ax, per_an, "crossday_gain", "Cross-day gain (z units)", ref=1.0)
-    ref_band(ax, rec, "crossday_gain", "none", "0.6", "sim. none")
-    ref_band(ax, rec, "crossday_gain", "snr", "#E69F00", "sim. SNR")
-    ref_band(ax, rec, "crossday_gain", "gain", COL["gdx"], "sim. gain \u00d70.5")
+    strip(ax, per_an, "crossday_gain", "Response scale (z units)", ref=1.0)
+    ax.set_title("filter scale, post / pre", fontsize=5, color="0.3")
+    ref_band(ax, rec, "crossday_gain", "none", "0.6", "sim: no change")
+    ref_band(ax, rec, "crossday_gain", "snr", "#E69F00", "sim: more noise")
+    ref_band(ax, rec, "crossday_gain", "gain", COL["gdx"], "sim: filters \u00d70.5")
     panel(ax, "M", -0.6, 1.2)
     ax = fig.add_subplot(r5[2])
-    strip(ax, per_an, "Q2_reshape_ll", "Q2 reshape (mnat/frame)")
-    ref_band(ax, rec, "Q2_reshape_ll", "none", "0.6", "sim. none")
-    ref_band(ax, rec, "Q2_reshape_ll", "reshape", COL["gdx"], "sim. reshape")
-    ax.set_title("descriptive (\u00a71.26)", fontsize=5, color="0.4")
+    strip(ax, per_an, "Q2_reshape_ll", "Shape change (mnat/frame)")
+    ref_band(ax, rec, "Q2_reshape_ll", "none", "0.6", "sim: no change")
+    ref_band(ax, rec, "Q2_reshape_ll", "reshape", COL["gdx"], "sim: reshaped")
+    ax.set_title("change beyond scaling\n(shown, not tested)", fontsize=5, color="0.4")
     panel(ax, "N", -0.62, 1.2)
     ax = fig.add_subplot(r5[3])
-    strip(ax, per_an, "Q4_joint_lambda", "Q4 joint \u03bb* (s$^{-1}$)")
-    ref_band(ax, rec, "Q4_joint_lambda", "gain", "#E69F00", "sim. gain \u00d70.5 (none: 0)")
-    ref_band(ax, rec, "Q4_joint_lambda", "transient", COL["gdx"], "sim. transient")
-    ax.set_title("descriptive (\u00a71.26)", fontsize=5, color="0.4")
+    strip(ax, per_an, "Q4_joint_lambda", "Decay rate \u03bb (s$^{-1}$)")
+    ref_band(
+        ax, rec, "Q4_joint_lambda", "gain", "#E69F00", "sim: filters \u00d70.5 (no change: 0)"
+    )
+    ref_band(ax, rec, "Q4_joint_lambda", "transient", COL["gdx"], "sim: faster decay")
+    ax.set_title("best fit, pre and post jointly\n(shown, not tested)", fontsize=5, color="0.4")
     panel(ax, "O", -0.62, 1.2)
 
     fig.text(
