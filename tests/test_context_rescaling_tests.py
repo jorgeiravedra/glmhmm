@@ -18,7 +18,8 @@ def _per_animal(q1_gdx, q1_sham, q3a_shift=0.0):
         rows.append(dict(animal=f"s{i}", group="sham", Q1_transfer_loss=v))
     rows += [dict(animal=f"t{i}", group="testosterone", Q1_transfer_loss=9.0) for i in range(2)]
     df = pd.DataFrame(rows)
-    df["Q3a_delta_u_behaviour"] = rng.normal(size=len(df)) + q3a_shift * (df.group == "gdx")
+    df["Q3a_pool"] = rng.normal(size=len(df)) + q3a_shift * (df.group == "gdx")
+    df["Q3a_delta_u_behaviour"] = rng.normal(size=len(df))
     df["Q3b_delta_u_territory"] = rng.normal(size=len(df))
     df["Q4_joint_lambda"] = rng.normal(size=len(df))
     return df
@@ -43,6 +44,10 @@ def test_separated_groups_give_the_smallest_p_and_q3a_is_tested() -> None:
     sens = t[t.role == "sensitivity"]
     assert (sens.status == "missing").all() and len(sens) == 2 + 2 + 3
     assert not (t.role == "descriptive").any()  # no primary table given
+    assert q3a.metric == "Q3a_pool" == rt.Q3A  # §1.61
+    old = t[t.role == rt.SUPERSEDED]
+    assert list(old.source) == ["drift", "primary"] and (old.metric == rt.Q3A_OLD).all()
+    assert old.status.tolist() == ["ok", "missing"] and "p_welch" not in old.dropna(axis=1)
 
 
 def test_q3a_is_not_tested_when_q1_fails() -> None:
@@ -65,5 +70,7 @@ def test_q3a_is_not_tested_when_q1_fails() -> None:
     assert {
         "Q1_transfer_loss",
         "primary_Q1_transfer_loss",
-        "drift_ctx_Q3a_delta_u_behaviour",
+        "drift_ctx_Q3a_pool",
+        "Q3a_delta_u_behaviour",
+        "primary_Q3a_delta_u_behaviour",
     } <= set(pa)

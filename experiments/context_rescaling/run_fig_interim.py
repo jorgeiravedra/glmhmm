@@ -249,10 +249,10 @@ def ref_band(ax, rec: pd.DataFrame | None, metric: str, scen: str, color: str, l
 
 
 def panel_q3(ax, per_an: pd.DataFrame, drift_an: pd.DataFrame) -> None:
-    """Q3a drift (test, §1.56), Q3a main model (sensitivity), Q3b main model (descriptive)."""
+    """Q3a_pool drift (test, §1.61), Q3a_pool main (check), Q3b main (descriptive)."""
     cols = (
-        (drift_an, "Q3a_delta_u_behaviour"),
-        (per_an, "Q3a_delta_u_behaviour"),
+        (drift_an, "Q3a_pool"),
+        (per_an, "Q3a_pool"),
         (per_an, "Q3b_delta_u_territory"),
     )
     for j, (df, col) in enumerate(cols):
@@ -272,8 +272,8 @@ def panel_q3(ax, per_an: pd.DataFrame, drift_an: pd.DataFrame) -> None:
         fontsize=5,
     )
     ax.set_xlim(-0.6, 2.6)
-    ax.set_ylabel("Δ unique R² (post \u2212 pre)")
-    ax.set_title("R² explained only by each block", fontsize=5, color="0.3")
+    ax.set_ylabel("Change, post \u2212 pre")
+    ax.set_title("behaviour-only variance; territory R²", fontsize=5, color="0.3")
     ax.text(
         0.5, 0.93, "sham blinded", transform=ax.transAxes, ha="center", fontsize=5, color="0.5"
     )

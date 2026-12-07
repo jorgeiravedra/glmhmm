@@ -21,8 +21,8 @@ def _rows(animal, group, pops, tl, shape=None, post=True, included=True):
             r2_post=0.1 if post else np.nan,
             tl_sym=t,
             shape_sym=t / 2 if shape is None else shape,
-            u_behaviour_pre=0.05,
-            u_behaviour_post=0.05 + t,
+            u_bpool_pre=0.05,
+            u_bpool_post=0.05 + t,
         )
         for p, t in zip(pops, tl, strict=True)
     ]

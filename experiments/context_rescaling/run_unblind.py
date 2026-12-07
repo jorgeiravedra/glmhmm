@@ -17,7 +17,7 @@ Steps (each a ledgered script, stopped at the first failure):
 5. run_analysis.py --variant drift --context-matched --unblind-sham;
 6. run_sensitivity.py (primary) and 7. run_sensitivity.py --source drift;
 8. run_territory_checks.py --unblind-sham;
-9. run_tests.py (Q1 and Q3a from the drift variant);
+9. run_tests.py (Q1 and Q3a_pool from the drift variant, §1.61);
 10. the K > 1 latent array with sham post (§1.53): the blinded task list
     (latent_tasks/real.txt) plus ``--unblind-sham``, submitted with sbatch.
     Collect it when it finishes with

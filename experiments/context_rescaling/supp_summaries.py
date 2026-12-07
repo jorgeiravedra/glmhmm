@@ -32,9 +32,13 @@ from collections.abc import Mapping
 import numpy as np
 import pandas as pd
 
+Q3A_TEST = "Q3a_pool"  # second-test measure since §1.61
 K1_METRICS = (
     "Q1_transfer_loss",
     "Q3a_delta_u_behaviour",
+    "Q3a_pool",
+    "Q4c_joint_lambda",
+    "Q2c",
     "Q2_reshape_ll",
     "Q4_joint_lambda",
     "g_joint_median",
@@ -49,7 +53,11 @@ def k1_recovery_table(recovery: pd.DataFrame, metrics=K1_METRICS) -> pd.DataFram
     """Mean, s.d. (ddof 1) and n of each metric per scenario (n = animal x seed runs)."""
     rows = []
     for (sc, m), v in (
-        recovery.melt(id_vars="scenario", value_vars=list(metrics), var_name="metric")
+        recovery.melt(
+            id_vars="scenario",
+            value_vars=[m for m in metrics if m in recovery],  # §1.58 columns may be absent
+            var_name="metric",
+        )
         .dropna(subset=["value"])
         .groupby(["scenario", "metric"])["value"]
     ):
@@ -60,6 +68,12 @@ def k1_recovery_table(recovery: pd.DataFrame, metrics=K1_METRICS) -> pd.DataFram
 def _stat(tab: pd.DataFrame, sc: str, m: str, col: str) -> float:
     s = tab[(tab.scenario == sc) & (tab.metric == m)][col]
     return float(s.iloc[0]) if len(s) else float("nan")
+
+
+def _q3_metric(tab: pd.DataFrame) -> str:
+    """Return the second-test measure: Q3a_pool (§1.61) if present, else the old Q3a."""
+    has = np.isfinite(_stat(tab, "none", Q3A_TEST, "mean"))
+    return Q3A_TEST if has else "Q3a_delta_u_behaviour"
 
 
 def k1_gates(tab: pd.DataFrame) -> pd.DataFrame:
@@ -96,6 +110,19 @@ def k1_gates(tab: pd.DataFrame) -> pd.DataFrame:
             passed=np.nan,
         )
     )
+    m0, s0 = _stat(tab, "none", Q3A_TEST, "mean"), _stat(tab, "none", Q3A_TEST, "sd")
+    if np.isfinite(m0):
+        n0, mg = _stat(tab, "none", Q3A_TEST, "n"), _stat(tab, "gain", Q3A_TEST, "mean")
+        ok0, okg = abs(m0) <= 2 * s0 / np.sqrt(n0), mg <= m0 - 2 * s0
+        rows.append(
+            dict(
+                metric=Q3A_TEST,
+                rule="|none| <= 2 s/sqrt(n); gain <= none m - 2 s (§1.58 C)",
+                threshold=m0 - 2 * s0,
+                outcome=f"none {m0:+.4f}, gain {mg:+.4f}",
+                passed=bool(ok0 and okg),
+            )
+        )
     q2 = band("Q2_reshape_ll")
     lo = [s for s in ("gain", "snr") if _stat(tab, s, "Q2_reshape_ll", "mean") > q2]
     hi = [s for s in ("reshape", "transient") if _stat(tab, s, "Q2_reshape_ll", "mean") <= q2]
@@ -250,7 +277,8 @@ def q_numbers(tab: pd.DataFrame, prefix: str) -> dict[str, float]:
     fraction of the halved-filter effect, separation (gain - none) / s.d.(gain).
     Q3a: ``none`` mean and s.d., per-scenario means, SNR fraction of halved.
     """
-    q1, q3 = "Q1_transfer_loss", "Q3a_delta_u_behaviour"
+    q1 = "Q1_transfer_loss"
+    q3 = _q3_metric(tab)
     out = {
         "q1_band": _stat(tab, "none", q1, "mean") + 2 * _stat(tab, "none", q1, "sd"),
         "q1_gain_sd": _stat(tab, "gain", q1, "sd"),
@@ -290,7 +318,7 @@ def k1_numbers(
     out["q1_band"] = band
     out["q1_n_planted"] = len(planted)
     out["q1_n_above"] = sum(_stat(tab, s, q1, "mean") > band for s in planted)
-    q3 = "Q3a_delta_u_behaviour"
+    q3 = _q3_metric(tab)
     for s in ("none", "gain", "snr"):
         out[f"q3a_{s}"] = _stat(tab, s, q3, "mean")
     out["q3a_snr_over_gain"] = out["q3a_snr"] / out["q3a_gain"]

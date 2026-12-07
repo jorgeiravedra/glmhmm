@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""GDX-vs-sham confirmatory tests and descriptive contrasts (DECISIONS §1.25, §1.51 A, §1.56).
+"""GDX-vs-sham confirmatory tests and descriptive contrasts (DECISIONS §1.25-§1.61).
 
     python experiments/context_rescaling/run_tests.py \
         --config experiments/context_rescaling/config.json
@@ -11,7 +11,8 @@ Confirmatory (fixed sequence), from the drift variant (§1.56,
 ``variants/drift/per_animal.csv``):
 1. Q1 transfer loss, GDX > sham, exact Welch permutation over all 210
    labellings, one-sided, alpha = 0.05 (gatekeeper).
-2. Q3a, two-sided Welch, alpha = 0.05, tested only if Q1 p <= 0.05.
+2. Q3a_pool (§1.61: behaviour-block variance on a pooled covariance, post
+   minus pre), two-sided Welch, alpha = 0.05, tested only if Q1 p <= 0.05.
 
 Each row carries the difference in means, a two-sided 95 % CI from inverting
 the Welch test, and the difference-in-means permutation p (confirmatory rows).
@@ -19,7 +20,8 @@ Sensitivity and descriptive rows: effect size and CI, no p.
 - sensitivity: primary-design Q1 and Q3a; context-matched Q1 and Q3a of the
   drift variant; context-matched Q1, Q3a, Q3b of the primary design;
 - descriptive: Q2, Q4, Q3b and diagnostics from the primary design (drift
-  removes slow components by construction, §1.44).
+  removes slow components by construction, §1.44); the superseded second-test
+  measure Q3a_delta_u_behaviour (drift and primary, §1.61).
 n = animals; T is descriptive.
 
 Writes results/context_rescaling/tests/tests.csv and tests_per_animal.csv.
@@ -43,7 +45,9 @@ from glmhmm.evaluate import permutation_ci, permutation_test  # noqa: E402
 
 ALPHA = 0.05
 Q1 = "Q1_transfer_loss"
-Q3A = "Q3a_delta_u_behaviour"
+Q3A = "Q3a_pool"  # §1.61
+Q3A_OLD = "Q3a_delta_u_behaviour"  # superseded second-test measure, descriptive
+SUPERSEDED = "descriptive (superseded second-test measure)"
 CONFIRMATORY_SOURCE = "drift"  # §1.56
 DESCRIPTIVE = (
     "Q2_reshape_ll",
@@ -137,6 +141,8 @@ def run_tests(
     rows += _rows(ctx_primary, CTX, "primary, context-matched", "sensitivity")
     if primary is not None:
         rows += _rows(primary, [c for c in DESCRIPTIVE if c in primary], "primary", "descriptive")
+    rows += _rows(conf, (Q3A_OLD,), src, SUPERSEDED)
+    rows += _rows(primary, (Q3A_OLD,), "primary", SUPERSEDED)
     return pd.DataFrame(rows)
 
 
@@ -147,9 +153,10 @@ def per_animal_table(
     ctx_primary: pd.DataFrame | None,
 ) -> pd.DataFrame:
     """Per-animal values behind every row, all groups (confirmatory columns unprefixed)."""
-    out = conf[["animal", "group", Q1, Q3A]].set_index("animal")
+    out = conf[["animal", "group", Q1, Q3A, *[c for c in (Q3A_OLD,) if c in conf]]]
+    out = out.set_index("animal")
     for df, cols, pre in (
-        (primary, (Q1, Q3A, *DESCRIPTIVE), "primary_"),
+        (primary, (Q1, Q3A, Q3A_OLD, *DESCRIPTIVE), "primary_"),
         (ctx_drift, CTX_DRIFT, "drift_ctx_"),
         (ctx_primary, CTX, "primary_ctx_"),
     ):

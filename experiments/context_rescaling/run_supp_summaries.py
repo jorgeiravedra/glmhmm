@@ -52,9 +52,15 @@ def main() -> int:
         p for p in (res / "latent_fits").glob("fold1_*_r1u*.json") if "_fa" not in p.name
     )
     drift = res / "variants" / "drift_accuracy_sim_decisions.csv"
+    # §1.58 / §1.61: the s158 reruns reproduce recovery*.csv exactly and add Q3a_pool, Q2c, Q4c
+    s158 = res / "recovery_s158.csv"
+    rec_main = s158 if s158.exists() else res / "recovery.csv"
+    rec_drift = (
+        s158.with_name("recovery_s158_drift.csv") if s158.exists() else res / "recovery_drift.csv"
+    )
     inputs = [
-        res / "recovery.csv",
-        res / "recovery_drift.csv",
+        rec_main,
+        rec_drift,
         *(res / f"latent_{s}{n}_runs.csv" for s in ("r1", "r2") for n in ("", "_fa5")),
         res / "latent_r1u_fa5_runs.csv",
         *(res / f"latent_{s}{n}_gate.csv" for s in ("r1", "r2", "r3", "r4") for n in ("", "_fa5")),
@@ -76,12 +82,12 @@ def main() -> int:
         experiment=cfg["experiment"],
         hash_cache=root / "work" / "hashes",
     ) as run:
-        tab = sm.k1_recovery_table(pd.read_csv(res / "recovery.csv"))
+        tab = sm.k1_recovery_table(pd.read_csv(rec_main))
         tab.to_csv(out / "k1_recovery_summary.csv", index=False)
         gates = sm.k1_gates(tab)
         gates.to_csv(out / "k1_gates.csv", index=False)
         n_reps = perm_reps(root / "results" / "ledger" / "rows")
-        tab_drift = sm.k1_recovery_table(pd.read_csv(res / "recovery_drift.csv"))
+        tab_drift = sm.k1_recovery_table(pd.read_csv(rec_drift))
         tab_drift.to_csv(out / "k1_recovery_summary_drift.csv", index=False)
         sm.k1_numbers(
             tab, pd.read_csv(res / "perm_type1.csv"), n_reps, tab_drift=tab_drift

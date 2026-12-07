@@ -20,7 +20,7 @@ Writes, in results/context_rescaling/sensitivity/:
     GDX - sham difference of per-animal means, 95 % CI from the inverted
     exact Welch permutation test; no p-value.
 ``mixed_model.csv``
-    per response (Q1 tl_sym, Q3a Δu_behaviour): REML crossed random
+    per response (Q1 tl_sym, Q3a Δu_bpool since §1.61): REML crossed random
     intercepts (animal, population), beta_GDX, SE, df = n_animals - 2, t, p
     (Q1 one-sided GDX > sham, Q3a two-sided), 95 % t CI, variance components.
 """
@@ -50,7 +50,7 @@ def mixed_model(per_pop: pd.DataFrame) -> pd.DataFrame:
     """REML LMM per response over GDX and sham rows with post data (§1.49 B)."""
     ok = (per_pop.status == "ok") & per_pop.included.fillna(False).astype(bool)
     d = per_pop[ok & per_pop.r2_post.notna() & per_pop.group.isin(["gdx", "sham"])].copy()
-    d["q3a"] = d.u_behaviour_post - d.u_behaviour_pre
+    d["q3a"] = d.u_bpool_post - d.u_bpool_pre  # §1.61 (was Δu_behaviour)
     n_an = d.groupby("group").animal.nunique().reindex(["gdx", "sham"]).fillna(0)
     rows = []
     for q, (col, alt) in RESPONSES.items():

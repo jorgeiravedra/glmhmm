@@ -56,11 +56,17 @@ def test_zero_animal_variance_is_reported_as_zero_and_shift_invariant() -> None:
 # Real layout and variance components (GDX rows of per_population.csv, 2026-12-06):
 # Q1 tl_sym: s2 = 1.36e-3, s_animal^2 = 8.84e-4, s_population^2 = 4.4e-5;
 # Q3a: s2 = 5.69e-3, s_animal^2 = 1.02e-3, s_population^2 = 1.1e-4.
-REAL = {"q1": (1.36e-3, 8.84e-4, 4.4e-5), "q3a": (5.69e-3, 1.02e-3, 1.1e-4)}
+# Δu_bpool (§1.61), GDX rows of variants/drift/per_population.csv, 2026-12-06:
+# s2 = 3.59e-3, s_animal^2 = 3.7e-4, s_population^2 = 8.19e-4.
+REAL = {
+    "q1": (1.36e-3, 8.84e-4, 4.4e-5),
+    "q3a": (5.69e-3, 1.02e-3, 1.1e-4),
+    "q3a_pool": (3.59e-3, 3.7e-4, 8.19e-4),
+}
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("which", ["q1", "q3a"])
+@pytest.mark.parametrize("which", ["q1", "q3a", "q3a_pool"])
 def test_matched_layout_coverage_and_level(which: str) -> None:
     """6 vs 4 animals, 22 populations, ~17 included each: unbiased, CI covers, level held."""
     s2, sa, sp = REAL[which]
@@ -84,6 +90,10 @@ def test_matched_layout_coverage_and_level(which: str) -> None:
         cover += abs(b) <= tq * se
         reject += stats.t.sf(b / se, n_an - 2) <= 0.05
     est = np.array(est)
+    print(
+        f"{which}: bias/SD {est.mean() / est.std():.3f}, coverage {cover / n_rep:.4f}, "
+        f"level {reject / n_rep:.4f}"
+    )
     assert abs(est.mean()) < 3 * est.std() / np.sqrt(n_rep)
     assert 0.93 <= cover / n_rep <= 0.97
     assert reject / n_rep <= 0.06

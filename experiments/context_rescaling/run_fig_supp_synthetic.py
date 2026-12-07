@@ -233,11 +233,11 @@ def sch_q1(ax) -> None:
 
 
 def sch_q3a(ax) -> None:
-    sch_frame(ax, "remove behaviour from model")
+    sch_frame(ax, "same behaviour mix")
     for i, (h, c, lab) in enumerate(((0.8, C1, "pre"), (0.45, C2, "post"))):
         ax.add_patch(Rectangle((i * 0.45 + 0.15, 0), 0.3, h, fc=c, ec="none"))
         ax.text(i * 0.45 + 0.3, -0.05, lab, fontsize=5, ha="center", va="top")
-    ax.text(0.55, 0.95, "unique R²\nof behaviour", fontsize=5, ha="center", va="bottom")
+    ax.text(0.45, 0.95, "behaviour-\nonly variance", fontsize=5, ha="center", va="bottom")
     ax.set_xlim(0, 1.1)
     ax.set_ylim(-0.25, 1.3)
 
@@ -407,9 +407,12 @@ def k1_strip(
 
 def fig_k1(res: Path, out: Path) -> list[str]:
     sup = res / "supp_synthetic"
-    rec = pd.read_csv(res / "recovery.csv")
+    s158 = res / "recovery_s158.csv"  # §1.58: reproduces recovery*.csv, adds Q3a_pool
+    rec = pd.read_csv(s158 if s158.exists() else res / "recovery.csv")
     tab = pd.read_csv(sup / "k1_recovery_summary.csv")
-    rec_d = pd.read_csv(res / "recovery_drift.csv")
+    rec_d = pd.read_csv(
+        s158.with_name("recovery_s158_drift.csv") if s158.exists() else res / "recovery_drift.csv"
+    )
     tab_d = pd.read_csv(sup / "k1_recovery_summary_drift.csv")
     gates = pd.read_csv(sup / "k1_gates.csv").set_index("metric")
     perm = pd.read_csv(res / "perm_type1.csv")
@@ -464,22 +467,23 @@ def fig_k1(res: Path, out: Path) -> list[str]:
     ax0, (ax, bx) = unit(
         rows[1, 0],
         "c",
-        "Second test: does behaviour explain less of the signal on its own after surgery?",
+        "Second test: does behaviour account for less of the signal after surgery?",
         2,
-        verdict=f"Drift-corrected: no change {sg(n.drift_q3a_none)} ± "
-        f"{n.drift_q3a_none_sd:.3f}, halved {sg(n.drift_q3a_gain)}, more noise alone "
-        f"{sg(n.drift_q3a_snr)}\n({100 * n.drift_q3a_snr_over_gain:.0f} % of halved; uncorrected "
-        f"{100 * n.main_q3a_snr_over_gain:.0f} %), reshaped ≈ 0. Run only if the main test is "
-        "positive,\nand read only as GDX against sham (noise moves it too).",
+        verdict="Required: no change near 0, halved clearly below it. Passed.\n"
+        f"Drift-corrected: no change {sg(n.drift_q3a_none, 4)} ± {n.drift_q3a_none_sd:.4f}, "
+        f"halved {sg(n.drift_q3a_gain)}, more noise alone {sg(n.drift_q3a_snr)}\n"
+        f"({100 * n.drift_q3a_snr_over_gain:.0f} % of halved; uncorrected "
+        f"{100 * n.main_q3a_snr_over_gain:.0f} %). Run only if the main test is positive;\n"
+        "read only as GDX against sham (noise moves it too).",
         **pair,
         **k1u,
     )
     sch_q3a(ax0)
-    k1_strip(ax, rec_d, tab_d, "Q3a_delta_u_behaviour", rotation=55)
+    k1_strip(ax, rec_d, tab_d, "Q3a_pool", rotation=55)
     hline(ax, 0.0, "", ls=":")
-    ax.set_ylabel("Δ R² explained only by\nbehaviour (post − pre)")
+    ax.set_ylabel("Δ behaviour-only variance,\npooled behaviour (post − pre)")
     note(ax, "drift-corrected (test)")
-    k1_strip(bx, rec, tab, "Q3a_delta_u_behaviour", color=GREY, rotation=55)
+    k1_strip(bx, rec, tab, "Q3a_pool", color=GREY, rotation=55)
     hline(bx, 0.0, "", ls=":")
     note(bx, "uncorrected (check)")
 
