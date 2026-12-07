@@ -27,7 +27,13 @@ import pandas as pd
 
 from .convert import POPULATIONS
 from .design import GROUPS, SUPERCLUSTER_ORDER, DesignSpec, build_session, column_centres
-from .joint import LAMBDAS_JOINT, crossday_similarity, joint_population
+from .joint import (
+    LAMBDAS_JOINT,
+    behaviour_pooled,
+    crossday_similarity,
+    joint_population,
+    refine_peak,
+)
 from .suffstats import (
     ALPHAS,
     SessionStats,
@@ -432,7 +438,9 @@ def population_metrics(
     if names is not None and spec is not None:
         # §1.20: symmetric joint models (Q2, Q4) and cross-day similarity.
         out.update(joint_population(pre, post, decay_factors(names, spec, LAMBDAS_JOINT), alphas))
-        out.update(crossday_similarity(pre, post, select_alpha(list(pre.values()), alphas)))
+        a_cd = select_alpha(list(pre.values()), alphas)
+        out.update(crossday_similarity(pre, post, a_cd))
+        out.update(behaviour_pooled(pre, post, np.isin(groups, BEHAVIOUR), a_cd))  # §1.58 C
         F = decay_factors(names, spec)
         sse_post, sst_post = gain_decay_sse(pre, post, F, alphas)
         sse_pre, sst_pre = gain_decay_sse(post, pre, F, alphas)
@@ -510,6 +518,8 @@ def q3_summary(present: pd.DataFrame) -> dict[str, float]:
         out["Q3b_delta_u_territory"] = delta("u_territory")
         out["diag_delta_r2only_labels"] = delta("r2only_labels")
         out["diag_delta_r2only_kinematic"] = delta("r2only_kinematic")
+    if "u_bpool_post" in present:  # §1.58 C
+        out["Q3a_pool"] = delta("u_bpool")
     return out
 
 
@@ -521,6 +531,7 @@ def joint_summary(present: pd.DataFrame) -> dict[str, float]:
         out["g_joint_median"] = float(present.g_joint.median())
         ll = np.array([present[f"jll_{lam:+.1f}"].sum() for lam in LAMBDAS_JOINT])
         out["Q4_joint_lambda"] = float(LAMBDAS_JOINT[int(np.argmax(ll))])
+        out["Q4c_joint_lambda"] = refine_peak(LAMBDAS_JOINT, ll)  # §1.58 A
         i0 = int(np.flatnonzero(LAMBDAS_JOINT == 0)[0])
         n = float(present.j_n_test.sum())
         out["joint_decay_ll_gain"] = float(1e3 * (ll.max() - ll[i0]) / n) if n > 0 else np.nan
@@ -973,3 +984,35 @@ def esr1_contrast(per_pop: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     per_animal = by_region.groupby(["animal", "group"])[cols].mean()
     per_animal["n_regions"] = by_region.groupby(["animal", "group"]).size()
     return by_region, per_animal.reset_index()
+
+
+CONTEXT = ["day", "territory", "partner"]
+
+
+def common_post_contexts(sessions: pd.DataFrame) -> set[tuple]:
+    """(day, territory, partner) present in every sham animal's usable post data (§1.51 B).
+
+    Metadata only (status and label validity); no neural data.
+    """
+    ok = (sessions.status == "ok") & sessions.labels_valid.astype(bool)
+    sp = sessions[ok & (sessions.group == "sham") & (sessions.phase == "post")]
+    per = [set(map(tuple, g[CONTEXT].itertuples(index=False))) for _, g in sp.groupby("animal")]
+    if not per:
+        raise ValueError("no sham post sessions in the metadata")
+    return set.intersection(*per)
+
+
+def restrict_post(prep: Prepared, contexts: set[tuple]) -> Prepared:
+    """Keep pre sessions and only the post sessions whose context is in ``contexts``."""
+    s = prep.sessions
+    ctx = pd.Series(list(map(tuple, s[CONTEXT].itertuples(index=False))), index=s.index)
+    keep = (s.phase != "post") | ctx.isin(contexts)
+    ses = s[keep].reset_index(drop=True)
+    return Prepared(
+        sessions=ses,
+        names=prep.names,
+        groups=prep.groups,
+        stats={k: prep.stats[k] for k in ses.key},
+        null_r2=prep.null_r2,
+        spec=prep.spec,
+    )

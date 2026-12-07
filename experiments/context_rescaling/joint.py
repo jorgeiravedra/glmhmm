@@ -12,6 +12,9 @@ Everything works from the additive sufficient statistics in ``suffstats``.
 - ``crossday_similarity``: products of single-day filters from different
   days, in prediction space, so day noise cancels in expectation.
 - ``shared_gain``: one post/pre gain shared across populations.
+- ``refine_peak``: continuous maximiser of a gridded profile (§1.58 A).
+- ``behaviour_pooled``: behaviour-block variance of each phase's filters on
+  one pooled behaviour covariance (§1.58 C).
 
 Penalty convention as in ``suffstats``: X standardised (here with the pooled
 SD of both phases), ridge term ``alpha * n`` per unit noise variance. In the
@@ -127,7 +130,7 @@ def _ll(test: Stats, p: Phase, vz: np.ndarray, sd: np.ndarray, s2: float, alpha:
 def joint_population(
     pre: Mapping[str, Stats],
     post: Mapping[str, Stats],
-    factors: np.ndarray,
+    factors: np.ndarray | None,
     alphas: Sequence[float] = ALPHAS,
 ) -> dict[str, float]:
     """Held-out log-likelihoods of the full, shared-shape and decay models (§1.20).
@@ -135,6 +138,8 @@ def joint_population(
     ``factors`` is (n_lambda, P): decay multipliers per λ (``decay_factors``).
     Returns per-frame Q2 evidence x10^3, the mean joint gain, and the summed
     held-out log-likelihood of the decay model at each λ (``jll_<λ>``).
+    With ``factors=None`` the decay models are skipped and no ``jll_*`` is
+    returned (the §1.58 B null replicates).
     """
     pk = sorted(k for k, d in pre.items() if d.n > 0)
     qk = sorted(k for k, d in post.items() if d.n > 0)
@@ -142,7 +147,7 @@ def joint_population(
     if nf < 2:
         return {}
     ll_full = ll_shared = n_test = 0.0
-    ll_decay = np.zeros(len(factors))
+    ll_decay = np.zeros(0 if factors is None else len(factors))
     gains = []
     for i in range(nf):
         trp = [pre[k] for k in pk if k != pk[i]]
@@ -158,7 +163,7 @@ def joint_population(
         w, g, s2p, s2q = fit_shared(P, Q, alpha)
         gains.append(g)
         ll_shared += _ll(tp, P, w, sd, s2p, alpha) + _ll(tq, Q, g * w, sd, s2q, alpha)
-        for j, f in enumerate(factors):
+        for j, f in enumerate(() if factors is None else factors):
             w, gd, s2p, s2q = fit_shared(P, Q, alpha, f=f, g0=g)
             ll_decay[j] += _ll(tp, P, w, sd, s2p, alpha) + _ll(tq, Q, gd * f * w, sd, s2q, alpha)
     out = {
@@ -166,9 +171,10 @@ def joint_population(
         "g_joint": float(np.mean(gains)),
         "j_n_test": n_test,
     }
-    out.update(
-        {f"jll_{lam:+.1f}": float(v) for lam, v in zip(LAMBDAS_JOINT, ll_decay, strict=True)}
-    )
+    if factors is not None:
+        out.update(
+            {f"jll_{lam:+.1f}": float(v) for lam, v in zip(LAMBDAS_JOINT, ll_decay, strict=True)}
+        )
     return out
 
 
@@ -245,3 +251,64 @@ def shared_gain(
             return g_new
         g = g_new
     return g
+
+
+def refine_peak(grid: np.ndarray, values: np.ndarray) -> float:
+    """Maximiser of a profile sampled on an even grid, refined by a parabola (§1.58 A).
+
+    The vertex of the parabola through the best grid point and its two
+    neighbours, clamped to half a grid step around the best point. At a grid
+    edge, or where the three points are not concave, the grid value.
+    """
+    grid, values = np.asarray(grid, float), np.asarray(values, float)
+    i = int(np.argmax(values))
+    if i == 0 or i == len(grid) - 1:
+        return float(grid[i])
+    lo, mid, hi = values[i - 1], values[i], values[i + 1]
+    curv = lo - 2 * mid + hi
+    if not curv < 0:
+        return float(grid[i])
+    step = float(grid[i + 1] - grid[i])
+    off = 0.5 * (lo - hi) / curv
+    return float(grid[i] + step * np.clip(off, -0.5, 0.5))
+
+
+def behaviour_pooled(
+    pre: Mapping[str, Stats],
+    post: Mapping[str, Stats],
+    behaviour: np.ndarray,
+    alpha: float,
+) -> dict[str, float]:
+    """Behaviour-block variance of each phase's filters on a pooled covariance (§1.58 C).
+
+    S is the covariance of X over all days of both phases; S_B|R the Schur
+    complement of the behaviour columns given the others (pseudo-inverse,
+    live columns). Per phase, the mean over day pairs i < j of
+    w_i,B · S_B|R · w_j,B (single-day ridge filters at ``alpha``, raw units),
+    divided by the mean within-day variance of y over all days of both
+    phases (one scale for both, §1.58 C amendment). Only products of
+    different days enter, so independent day noise cancels in expectation.
+    """
+    days = {
+        "pre": [d for d in pre.values() if d.n > 0],
+        "post": [d for d in post.values() if d.n > 0],
+    }
+    if len(days["pre"]) < 2 or len(days["post"]) < 2:
+        return {}
+    t = total(days["pre"] + days["post"])
+    mu = t.sx / t.n
+    S = t.xx / t.n - np.outer(mu, mu)
+    live = np.diag(S) > 1e-12 * (1.0 + np.abs(mu) ** 2)
+    b = np.flatnonzero(np.asarray(behaviour, bool) & live)
+    r = np.flatnonzero(~np.asarray(behaviour, bool) & live)
+    Sbb = S[np.ix_(b, b)]
+    if r.size:
+        Sbr = S[np.ix_(b, r)]
+        Sbb = Sbb - Sbr @ np.linalg.pinv(S[np.ix_(r, r)], hermitian=True) @ Sbr.T
+    vy = float(np.mean([d.sst / d.n for d in days["pre"] + days["post"]]))
+    out = {}
+    for ph, ds in days.items():
+        ws = [fit(d, alpha).w[b] for d in ds]
+        cross = [float(ws[i] @ Sbb @ ws[j]) for i in range(len(ws)) for j in range(i + 1, len(ws))]
+        out[f"u_bpool_{ph}"] = float(np.mean(cross)) / vy if vy > 0 else float("nan")
+    return out

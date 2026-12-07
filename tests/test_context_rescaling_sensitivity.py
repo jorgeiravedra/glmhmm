@@ -21,8 +21,8 @@ def _rows(animal, group, pops, tl, shape=None, post=True, included=True):
             r2_post=0.1 if post else np.nan,
             tl_sym=t,
             shape_sym=t / 2 if shape is None else shape,
-            u_behaviour_pre=0.05,
-            u_behaviour_post=0.05 + t,
+            u_bpool_pre=0.05,
+            u_bpool_post=0.05 + t,
         )
         for p, t in zip(pops, tl, strict=True)
     ]
@@ -62,3 +62,40 @@ def test_mixed_model_detects_a_planted_group_effect() -> None:
     assert q1.status == "ok" and q1.df == 8 and q1.p < 0.01
     assert abs(q1.beta_gdx - 0.05) < 4 * q1.se  # coverage itself: tests/test_reml.py
     assert mm.loc["Q3a", "alternative"] == "two-sided"
+
+
+def test_common_post_contexts_and_restriction() -> None:
+    from experiments.context_rescaling.suffstats import session_stats
+
+    rows = []
+    for animal, group, missing in (("s1", "sham", (1, "home", "cdm")), ("s2", "sham", None)):
+        for phase in ("pre", "post"):
+            for day in (1, 2):
+                for terr in ("home", "partner"):
+                    for partner in ("balbc", "cdm"):
+                        rows.append(
+                            dict(
+                                key=f"{animal}_{phase}_{day}_{terr}_{partner}",
+                                animal=animal,
+                                group=group,
+                                phase=phase,
+                                day=day,
+                                territory=terr,
+                                partner=partner,
+                                labels_valid=True,
+                                status="missing"
+                                if missing and (phase, day, terr, partner) == ("post", *missing)
+                                else "ok",
+                            )
+                        )
+    ses = pd.DataFrame(rows)
+    ses.loc[(ses.animal == "s2") & (ses.phase == "post") & (ses.day == 2), "labels_valid"] = False
+    ctx = an.common_post_contexts(ses)
+    assert ctx == {(1, "home", "balbc"), (1, "partner", "balbc"), (1, "partner", "cdm")}
+    rng = np.random.default_rng(0)
+    stats = {k: session_stats(rng.normal(size=(20, 2)), rng.normal(size=(20, 1))) for k in ses.key}
+    prep = an.Prepared(ses, ["a", "b"], np.array(["k", "k"]), stats)
+    sub = an.restrict_post(prep, ctx)
+    assert (sub.sessions.phase == "pre").sum() == (ses.phase == "pre").sum()
+    post = sub.sessions[sub.sessions.phase == "post"]
+    assert len(post) == 6 and set(sub.stats) == set(sub.sessions.key)

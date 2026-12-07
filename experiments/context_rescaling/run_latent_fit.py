@@ -12,7 +12,10 @@ One fit = one (held-out set, K, variant, model, restart):
 - ``--variant free`` (W_k per state) or ``shared`` (one W, intercepts per
   state: C1).
 - ``--model Ma`` (weights shared across phases, noise per animal x phase,
-  transitions per phase) or ``Mb`` (separate pre and post fits).
+  transitions per phase) or ``Mb`` (separate pre and post fits), or ``Mc``
+  (§1.58 D: as Ma with the hierarchy unit animal x phase, so each
+  animal-phase's filters deviate from the shared state filters with the same
+  penalty; penalties selected as for Ma, before the relabelling).
 - ``--shift s``: C3, X circularly shifted against Y within every session by
   a random offset of at least 10 s (seed s), train and test alike.
 - ``--sim r1:s``: R1, Y replaced by a K = 1 simulation (hierarchical K = 1
@@ -30,6 +33,16 @@ One fit = one (held-out set, K, variant, model, restart):
 - ``--sim r4:s`` / ``r4n:s``: R4 and its null twin (§1.37). K = 1 truth as
   R1; post residual cross-population covariance scaled by 0.5 (twin: 1);
   Y drift-residualised.
+
+- ``--sim r2s:s`` / ``r2c:s`` / ``r2z:s``: the R2 truth with state-specific
+  filter differences scaled by ``R2_SCALES[kind]`` around the state mean
+  (intercepts, noise and transitions unchanged). R2s (§1.64, c = 0.63) and
+  R2c (§1.66, c = 0.785) are positive controls aimed at the real C1; R2z
+  (§1.66, c = 0) is the level-only null.
+- ``--sim r5g:s`` / ``r5r:s``: R5 (§1.54). As R3n (occupancy 0.3 in both
+  phases, the same random draws), but post emission weights are halved
+  (r5g) or reshaped (r5r: each kinematic/territory feature's basis weights
+  reversed in lag order). The paired twin is r3n:s.
 
 ``--noise-rank r`` (§1.39): noise per animal x phase and state is
 low-rank-plus-diagonal with r factors (``FitConfig.noise_rank``); outputs get
@@ -87,6 +100,8 @@ def tag_of(a: argparse.Namespace) -> str:
         t += f"_fa{a.noise_rank}"
     if getattr(a, "init", None):
         t += f"_init{a.init}"
+    if getattr(a, "unblind_sham", False):
+        t += "_unblind"
     return t
 
 
@@ -106,8 +121,10 @@ R3_PRE_OCC, R3_POST_OCC = 0.3, 0.6  # stationary occupancy of the planted state 
 R4_RHO = 0.5  # post cross-population covariance scale (§1.37)
 
 
-def load_stack(cfg: dict) -> tuple[SessionSet, pd.DataFrame, DesignSpec]:
-    """Converted inputs -> drift-residualised, stacked SessionSet (sham post not read)."""
+def load_stack(
+    cfg: dict, unblind_sham: bool = False
+) -> tuple[SessionSet, pd.DataFrame, DesignSpec]:
+    """Converted inputs -> drift-residualised stacked SessionSet; sham post only if unblinded."""
     conv = Path(cfg["project_root"]) / cfg["output_dir"]
     loaded = []
     for name in ("neural", "features", "labels"):
@@ -116,7 +133,9 @@ def load_stack(cfg: dict) -> tuple[SessionSet, pd.DataFrame, DesignSpec]:
     ses = pd.read_csv(conv / "sessions.csv")
     affine = json.loads((conv / "report.json").read_text())["affine"]
     spec = DesignSpec()
-    sessions, names, groups = lt.load_sessions(*loaded, ses, affine, spec)
+    sessions, names, groups = lt.load_sessions(
+        *loaded, ses, affine, spec, unblind_sham=unblind_sham
+    )
     del loaded
     ss, meta = lt.stack_sessions(sessions, names, groups, spec.fs)
     return ss, meta, spec
@@ -165,11 +184,15 @@ def simulate_r2(ss: SessionSet, truth: dict, seed: int) -> np.ndarray:
     return z
 
 
-def _plant_states(ss: SessionSet, m: SwitchingGLM, z: np.ndarray, rng) -> None:
+def _plant_states(
+    ss: SessionSet, m: SwitchingGLM, z: np.ndarray, rng, m_post: SwitchingGLM | None = None
+) -> None:
     """In place: Y <- truth state means along ``z`` + phase-randomised truth residuals.
 
     Residuals are about the truth's MAP path under its pre parameters
-    (multivariate phases, per session). Absent outputs stay NaN.
+    (multivariate phases, per session). Absent outputs stay NaN. ``m_post``
+    (R5) supplies the state means of post sessions; residuals and random
+    draws are unchanged, so the result is paired with ``m_post=None``.
     """
     pre = as_pre(ss)
     means = np.stack([m._state_mean(pre, k) for k in range(m.K)])  # (K, T, D)
@@ -177,6 +200,10 @@ def _plant_states(ss: SessionSet, m: SwitchingGLM, z: np.ndarray, rng) -> None:
     t = np.arange(len(ss.X))
     resid = ss.Y - means[zhat, t]
     Y = means[z, t]
+    if m_post is not None:
+        post = ss.condition == "post"
+        mp = np.stack([m_post._state_mean(pre, k) for k in range(m.K)])
+        Y[post] = mp[z, t][post]
     for idx, _, _ in ss.sequences():
         Y[idx] += lt.phase_randomise(resid[idx], rng)
     Y[~np.isfinite(ss.Y)] = np.nan
@@ -184,7 +211,7 @@ def _plant_states(ss: SessionSet, m: SwitchingGLM, z: np.ndarray, rng) -> None:
 
 
 def simulate_r3(
-    ss: SessionSet, truth: dict, seed: int, post_occ: float, fs: float
+    ss: SessionSet, truth: dict, seed: int, post_occ: float, fs: float, post_weights: str = ""
 ) -> tuple[np.ndarray, int]:
     """R3 / R3n (in place): occupancy shift with identical within-state parameters.
 
@@ -193,9 +220,17 @@ def simulate_r3(
     relaxation rate (``latent.two_state_transitions``); weights, intercepts
     and noise are the truth's pre parameters in both phases (§1.37). Y is then
     drift-residualised per session like the real data. Returns (z, k*).
+    ``post_weights`` "gain" / "reshape" changes the post emission weights
+    (R5, ``r5_weights``) without touching any random draw.
     """
     rng = np.random.default_rng(seed)
     m = SwitchingGLM.from_dict(truth["model"], truth["cfg"])
+    m_post = None
+    if post_weights:
+        m_post = SwitchingGLM.from_dict(
+            r5_weights(truth["model"], post_weights, ss.feature_names, ss.feature_groups),
+            truth["cfg"],
+        )
     A0 = np.asarray(m.A_cond["pre"])
     kstar = int(np.argmin(m.stationary("pre")))
     A, pi = {}, {}
@@ -203,9 +238,62 @@ def simulate_r3(
         A[c] = lt.two_state_transitions(A0, kstar, occ)
         pi[c] = np.array([occ, 1.0 - occ]) if kstar == 0 else np.array([1.0 - occ, occ])
     z = lt.simulate_states(ss, A, pi, rng)
-    _plant_states(ss, m, z, rng)
+    _plant_states(ss, m, z, rng, m_post)
     lt.drift_residualise_y(ss, fs)
     return z, kstar
+
+
+R5_GAIN = 0.5
+R2_SCALES = {
+    "r2s": 0.63,  # §1.64: sqrt(real C1 0.00069 / R2 C1 0.00174)
+    "r2c": 0.785,  # §1.66: two-point fit C1 = -0.0010 + 0.0027 c^2 (§1.65)
+    "r2z": 0.0,  # §1.66: states differ in level only
+}
+
+
+def scaled_state_weights(model: dict, c: float) -> dict:
+    """Copy of a truth bundle with W_k -> mean_k W + c (W_k - mean_k W) (§1.64)."""
+
+    def f(W):
+        W = np.asarray(W, float)
+        m = W.mean(axis=0, keepdims=True)
+        return m + c * (W - m)
+
+    out = dict(model)
+    out["W"] = f(model["W"])
+    out["W_animal"] = {a: f(v) for a, v in model["W_animal"].items()}
+    return out
+
+
+def r5_weights(model: dict, kind: str, names, groups) -> dict:
+    """Copy of a truth ``to_dict`` bundle with every emission weight changed (§1.54).
+
+    ``gain``: W and W_animal x R5_GAIN. ``reshape``: within each
+    kinematic/territory basis-expanded feature, columns reversed in lag order
+    (simulate.planted_weights "reshape"; norm kept). Intercepts, noise and
+    transitions are unchanged.
+    """
+    from experiments.context_rescaling.simulate import Plant, planted_weights
+
+    if kind == "gain":
+
+        def f(W):
+            return np.asarray(W) * R5_GAIN
+    elif kind == "reshape":
+        perm = planted_weights(
+            np.arange(len(names), dtype=float), list(names), np.asarray(groups), "reshape", Plant()
+        ).astype(int)
+        if (perm == np.arange(len(names))).all():
+            raise ValueError("reshape permutation is the identity")
+
+        def f(W):
+            return np.asarray(W)[..., perm]
+    else:
+        raise ValueError(f"unknown R5 kind {kind!r}")
+    out = dict(model)
+    out["W"] = f(model["W"])
+    out["W_animal"] = {a: f(v) for a, v in model["W_animal"].items()}
+    return out
 
 
 def simulate_r4(
@@ -250,15 +338,30 @@ def apply_sim(
     if kind in ("r4", "r4n"):
         simulate_r4(ss, int(seed), alpha, tau, R4_RHO if kind == "r4" else 1.0, fs)
         return None, None
-    if kind not in ("r2", "r3", "r3n"):
+    if kind not in ("r2", *R2_SCALES, "r3", "r3n", "r5g", "r5r"):
         raise ValueError(f"unknown simulation {kind!r}")
     with open(root / TRUTH_R2, "rb") as f:
         truth = pickle.load(f)
-    if kind == "r2":
+    if kind in R2_SCALES:  # §1.64, §1.66
+        truth = truth | {"model": scaled_state_weights(truth["model"], R2_SCALES[kind])}
+    if kind in ("r2", *R2_SCALES):
         return simulate_r2(ss, truth, int(seed)), truth
     post = R3_POST_OCC if kind == "r3" else R3_PRE_OCC
-    z, kstar = simulate_r3(ss, truth, int(seed), post, fs)
+    pw = {"r5g": "gain", "r5r": "reshape"}.get(kind, "")
+    z, kstar = simulate_r3(ss, truth, int(seed), post, fs, pw)
     return z, truth | {"kstar": kstar}
+
+
+def shift_and_relabel(ss: SessionSet, a: argparse.Namespace, fs: float) -> list[str]:
+    """C3 shift of X (``--shift``) and the M-c hierarchy unit (§1.58 D), in place."""
+    msgs = []
+    if a.shift is not None:
+        shift_x(ss, a.shift, fs)
+        msgs.append(f"X shifted (seed {a.shift})")
+    if a.model == "Mc":
+        ss.animal = np.asarray(ss.noise_group).copy()
+        msgs.append("hierarchy unit: animal x phase (M-c)")
+    return msgs
 
 
 def r3_occupancy(m: SwitchingGLM, test: SessionSet, z: np.ndarray, kstar: int) -> dict:
@@ -296,6 +399,7 @@ def r2_recovery(m: SwitchingGLM, test: SessionSet, z: np.ndarray, truth: dict) -
     perm = [0, 1] if acc[0] >= acc[1] else [1, 0]
     fw, tw, fd, td = [], [], [], []
     for a, Wt in truth["model"]["W_animal"].items():
+        a = a if a in m.W_animal else f"{a}|pre"  # M-c units are animal x phase
         if a not in m.W_animal:
             continue
         Wf = np.stack(m.W_animal[a])[perm]
@@ -304,7 +408,13 @@ def r2_recovery(m: SwitchingGLM, test: SessionSet, z: np.ndarray, truth: dict) -
         fd.append((Wf[0] - Wf[1]).ravel())
         td.append((Wt[0] - Wt[1]).ravel())
     corr = lambda u, v: float(np.corrcoef(np.concatenate(u), np.concatenate(v))[0, 1])  # noqa: E731
-    return dict(state_acc=max(acc), filter_corr=corr(fw, tw), diff_corr=corr(fd, td))
+    # R2z (c = 0) plants no state difference: its correlation is undefined
+    no_diff = not np.any(np.concatenate(td))
+    return dict(
+        state_acc=max(acc),
+        filter_corr=corr(fw, tw),
+        diff_corr=float("nan") if no_diff else corr(fd, td),
+    )
 
 
 def e3_ll(m: SwitchingGLM, ss: SessionSet) -> np.ndarray:
@@ -437,7 +547,7 @@ def main() -> int:
     held.add_argument("--loao")
     ap.add_argument("--K", type=int, required=True)
     ap.add_argument("--variant", choices=("free", "shared"), default="free")
-    ap.add_argument("--model", choices=("Ma", "Mb"), default="Ma")
+    ap.add_argument("--model", choices=("Ma", "Mb", "Mc"), default="Ma")
     ap.add_argument("--restart", type=int, default=0)
     ap.add_argument("--shift", type=int)
     ap.add_argument("--sim", default="")
@@ -449,6 +559,9 @@ def main() -> int:
     ap.add_argument(
         "--init", choices=("oracle", "diag"), help="warm start (§1.40 R2-init; model Ma only)"
     )
+    ap.add_argument(
+        "--unblind-sham", action="store_true", help="include sham post (§1.53; unblinding only)"
+    )
     a = ap.parse_args()
     if a.K == 1 and a.variant == "shared":
         print("K=1 shared is identical to K=1 free; nothing to do")
@@ -457,7 +570,7 @@ def main() -> int:
     root = Path(cfg["project_root"])
     conv = root / cfg["output_dir"]
     data = [conv / "neural.pkl", conv / "features.pkl", conv / "labels.pkl"]
-    if a.sim.split(":")[0] in ("r2", "r3", "r3n"):
+    if a.sim.split(":")[0] in ("r2", *R2_SCALES, "r3", "r3n", "r5g", "r5r"):
         data.append(root / TRUTH_R2)
     tag = tag_of(a)
     out_json = root / "results" / "context_rescaling" / "latent_fits" / f"{tag}.json"
@@ -485,7 +598,7 @@ def main() -> int:
         experiment=cfg["experiment"],
         hash_cache=root / "work" / "hashes",
     ) as run:
-        ss, meta, spec = load_stack(cfg)
+        ss, meta, spec = load_stack(cfg, a.unblind_sham)
         if a.loao is not None:
             te_mask = (meta.animal == a.loao).to_numpy()
         else:
@@ -497,9 +610,8 @@ def main() -> int:
         z_true, truth = apply_sim(ss, meta, a.sim, alpha, tau, root, spec.fs)
         if a.sim:
             log(f"Y replaced by {a.sim} simulation")
-        if a.shift is not None:
-            shift_x(ss, a.shift, spec.fs)
-            log(f"X shifted (seed {a.shift})")
+        for msg in shift_and_relabel(ss, a, spec.fs):
+            log(msg)
         train, test = lt.subset(ss, tr_seq), lt.subset(ss, te_seq)
         z_train = None
         if z_true is not None:
