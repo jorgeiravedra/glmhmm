@@ -28,10 +28,10 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from experiments.context_rescaling.run_shared_collect import KAPPA_MIN  # noqa: E402
 from glmhmm import ledger  # noqa: E402
 from glmhmm.evaluate import permutation_ci, permutation_test  # noqa: E402
 
-KAPPA_MIN = 0.169
 GATES = {
     "none": "gain detected (pre) <= 1/9 and |median gamma_n| <= 0.05",
     "gain": "gain detected (pre) >= 7/9 and median gamma_n in [0.20, 0.40]",

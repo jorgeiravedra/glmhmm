@@ -178,4 +178,4 @@ def test_collector_kappa_rule() -> None:
     assert ph.loc["pre", "g_sd_mean_declared"] == pytest.approx(-8.7 / 3)
     ch = change(df).iloc[0]
     assert ch.n_valid == 2 and ch.dg_sd == pytest.approx(-0.1)
-    assert KAPPA_MIN == pytest.approx(0.169)
+    assert KAPPA_MIN == pytest.approx(0.170)  # §1.81: re-derived on the re-uploaded data

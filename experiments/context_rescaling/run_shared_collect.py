@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT))
 from glmhmm import ledger  # noqa: E402
 from glmhmm.evaluate import permutation_ci  # noqa: E402
 
-KAPPA_MIN = 0.169  # §1.72: smallest kappa in the §1.70 recovery
+KAPPA_MIN = 0.170  # §1.72 rule: smallest kappa in the shared recovery, floored to 3 dp (§1.81)
 GATES = {
     "none": "detected (pre) <= 1 of 9",
     "sat": "detected (pre) <= 1 of 9",
