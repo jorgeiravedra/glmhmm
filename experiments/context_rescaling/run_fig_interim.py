@@ -77,7 +77,7 @@ def panel_r2_heatmap(ax, cax, per: pd.DataFrame, animals: list[str], groups: dic
         s.set_visible(False)
     ax.tick_params(length=0)
     cb = plt.colorbar(im, cax=cax)
-    cb.set_label("Pre held-out R²", fontsize=5.5)
+    cb.set_label("Pre held-out R² (drift-corrected)", fontsize=5.5)
     cb.ax.tick_params(labelsize=5)
     cb.outline.set_linewidth(0.4)
 
@@ -86,7 +86,7 @@ def panel_partition(ax, per: pd.DataFrame) -> None:
     inc = per[per.included.fillna(False).astype(bool)]
     metrics = [
         ("u_behaviour_pre", "Unique, behaviour block", "0.1"),
-        ("u_territory_pre", "Unique, territory", "#CC79A7"),
+        ("u_territory_pre", "Unique, territory (nest distance)", "#CC79A7"),
         ("r2only_labels_pre", "Labels-only model", "#56B4E9"),
     ]
     off = (-0.25, 0.0, 0.25)
@@ -101,7 +101,7 @@ def panel_partition(ax, per: pd.DataFrame) -> None:
     ax.set_xticks(range(len(POPULATIONS)))
     ax.set_xticklabels([p.replace("_", " ") for p in POPULATIONS], rotation=90, fontsize=5)
     ax.set_xlim(-0.6, len(POPULATIONS) - 0.4)
-    ax.set_ylabel("Held-out R² (pre)")
+    ax.set_ylabel("Held-out R² (pre, drift-corr.)")
     ax.legend(
         loc="lower left",
         bbox_to_anchor=(0, 1.0),
@@ -266,6 +266,7 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
 
     per = pd.read_csv(res / "per_population.csv")
+    per_drift = pd.read_csv(res / "variants" / "drift" / "per_population.csv")  # B, C (§1.89)
     per_an = pd.read_csv(res / "per_animal.csv")
     prof = pd.read_csv(res / "decay_profiles.csv")
     eta = pd.read_csv(res / "entry_eta.csv")
@@ -293,11 +294,11 @@ def main() -> int:
     panel(ax, "A", -0.03, 1.08)
     draw_equations(fig.add_subplot(g0[1]))
     ax = fig.add_subplot(r1[1])
-    panel_r2_heatmap(ax, fig.add_subplot(r1[2]), per, animals, groups)
+    panel_r2_heatmap(ax, fig.add_subplot(r1[2]), per_drift, animals, groups)
     panel(ax, "B", -0.16, 1.12)
 
     ax = fig.add_subplot(r2[0])
-    panel_partition(ax, per)
+    panel_partition(ax, per_drift)
     panel(ax, "C", -0.08, 1.25)
     axk, axe = fig.add_subplot(r2[1]), fig.add_subplot(r2[2])
     example = panel_example(axk, axe, per_an, per, eta)
