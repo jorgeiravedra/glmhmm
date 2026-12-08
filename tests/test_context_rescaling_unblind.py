@@ -29,29 +29,23 @@ def test_steps_order_and_guarded_fits() -> None:
     s = ru.steps(4)
     guards = [x[2] for x in s]
     assert guards == [None, "primary", "ctxmatch", "drift", "drift_ctxmatch"] + [None] * 4 + [
-        "latent",
         "shared",
         "territory",
     ]
+    assert not any("latent" in x[0].lower() for x in s)  # dropped, §1.91
     assert s[1][1] == ["run_analysis.py", "--unblind-sham", "--workers", "4"]
     assert s[3][1][-2:] == ["--variant", "drift"] and "--context-matched" in s[4][1]
     assert s[6][1] == ["run_sensitivity.py", "--source", "drift"]
-    assert s[8][1] == ["run_tests.py"] and s[9][1] == [ru.LATENT] and s[10][1] == [ru.SHARED]
-    assert s[11][1] == [ru.TERRITORY]
+    assert s[8][1] == ["run_tests.py"] and s[9][1] == [ru.SHARED]
+    assert s[10][1] == [ru.TERRITORY]
 
 
-def test_latent_guard_and_task_list(tmp_path) -> None:
-    def latent(name, **kw):
-        r = dict(run_id=name, stage="cr_latent_fit", status="ok", experiment="context_rescaling")
-        (tmp_path / f"{name}_cr_latent_fit.json").write_text(json.dumps(r | kw))
-
-    latent("a", params={"unblind_sham": False})
-    assert ru.prior_unblinded(tmp_path, "latent") == []
-    latent("b", params={"unblind_sham": True, "sim": ""})
-    assert ru.prior_unblinded(tmp_path, "latent") == ["b"]
-    assert ru.prior_unblinded(tmp_path, "primary") == []  # cr_fit rows only
-    out = ru.unblind_tasks("--fold 1 --K 1\n\n--loao L157 --K 2\n")
-    assert out == "--fold 1 --K 1 --unblind-sham\n--loao L157 --K 2 --unblind-sham\n"
+def test_latent_rows_do_not_trip_fit_guards(tmp_path) -> None:
+    """The latent step is dropped (§1.91): a cr_latent_fit row guards nothing."""
+    r = dict(run_id="b", stage="cr_latent_fit", status="ok", experiment="context_rescaling")
+    r["params"] = {"unblind_sham": True, "sim": ""}
+    (tmp_path / "b_cr_latent_fit.json").write_text(json.dumps(r))
+    assert all(ru.prior_unblinded(tmp_path, g) == [] for g in ("primary", "drift"))
 
 
 def test_git_clean_and_archive_refuses_overwrite(tmp_path) -> None:

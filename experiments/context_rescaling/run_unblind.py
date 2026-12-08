@@ -18,14 +18,10 @@ Steps (each a ledgered script, stopped at the first failure):
 6. run_sensitivity.py (primary) and 7. run_sensitivity.py --source drift;
 8. run_territory_checks.py --unblind-sham;
 9. run_tests.py (Q1 and Q3a_pool from the drift variant, §1.61);
-10. the K > 1 latent array with sham post (§1.53): the blinded task list
-    (latent_tasks/real.txt) plus ``--unblind-sham``, submitted with sbatch.
-    Collect it when it finishes with
-    ``run_latent_collect.py --set real --unblind``.
-11. the shared-activity gain-coupling array with sham post (§1.69): the
+10. the shared-activity gain-coupling array with sham post (§1.69): the
     blinded task list (shared/real.txt) plus ``--unblind``, submitted with
     sbatch. Collect with ``run_shared_collect.py --set real --unblind``.
-12. the territory array with sham post (§1.86 C): territory/real.txt plus
+11. the territory array with sham post (§1.86 C): territory/real.txt plus
     ``--unblind``, submitted with sbatch. Collect with
     ``run_territory_collect.py --set real --unblind`` (the test is the territory gain
     alone; the group-gain change is CI only).
@@ -36,7 +32,10 @@ converted_pre_ingest_<date>/, run_convert.py, run_ingest_check.py against
 the copy), and the primary and drift unblinded fits get ``--reprepare``.
 Step numbers then shift by three.
 
-``--resume-from k`` restarts at step k after a failure. Steps 2-5 and 10-12
+The K > 1 latent array (§1.53) is not a step: dropped by Jorge before
+unblinding (§1.91); its blinded results stay on the pre-re-upload conversion.
+
+``--resume-from k`` restarts at step k after a failure. Steps 2-5, 10 and 11
 refuse to run if the ledger already holds a successful unblinded fit of that
 kind.
 """
@@ -55,11 +54,9 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 
 
-LATENT = "@latent"  # step marker: submit the unblinded latent array
 SHARED = "@shared"  # step marker: submit the unblinded shared-activity array (§1.69)
 TERRITORY = "@territory"  # step marker: submit the unblinded territory array (§1.86 C)
 ARCHIVE_CONVERTED = "@archive_converted"  # step marker: copy the converted inputs (§1.62)
-LATENT_TASKS = Path("work") / "context_rescaling" / "latent_tasks" / "real.txt"
 SHARED_TASKS = Path("work") / "context_rescaling" / "shared" / "real.txt"
 TERRITORY_TASKS = Path("work") / "context_rescaling" / "territory" / "real.txt"
 ARRAYS = {  # marker -> (task list, slurm file, ledger stage, guard name)
@@ -105,7 +102,6 @@ def steps(workers: int, ingest: str | None = None) -> list[tuple[str, list[str],
         ("sensitivity, drift", ["run_sensitivity.py", "--source", "drift"], None),
         ("territory checks, unblinded", ["run_territory_checks.py", "--unblind-sham"], None),
         ("tests", ["run_tests.py"], None),
-        ("K > 1 latent array, unblinded (sbatch)", [LATENT], "latent"),
         ("shared-activity array, unblinded (sbatch, §1.69)", [SHARED], "shared"),
         ("territory array, unblinded (sbatch, §1.86 C)", [TERRITORY], "territory"),
     ]
@@ -122,8 +118,8 @@ def git_clean(root: Path) -> tuple[bool, str]:
 def prior_unblinded(rows_dir: Path, variant: str) -> list[str]:
     """Run ids of successful unblinded context_rescaling fits of ``variant``.
 
-    ``variant`` "latent" means any ``cr_latent_fit`` row, "shared" /
-    "territory" any ``cr_shared`` / ``cr_territory`` row with ``unblind``;
+    ``variant`` "shared" / "territory" means any ``cr_shared`` / ``cr_territory``
+    row with ``unblind``;
     otherwise ``cr_fit`` rows of that design variant.
     """
     stages = {g: st for _, _, st, g in ARRAYS.values()}
@@ -139,8 +135,7 @@ def prior_unblinded(rows_dir: Path, variant: str) -> list[str]:
             ):
                 hits.append(r["run_id"])
         return hits
-    stage = "cr_latent_fit" if variant == "latent" else "cr_fit"
-    hits = []
+    stage, hits = "cr_fit", []
     for f in sorted(rows_dir.glob(f"*{stage}*.json")):
         r = json.loads(f.read_text())
         p = r.get("params") or {}
@@ -149,7 +144,7 @@ def prior_unblinded(rows_dir: Path, variant: str) -> list[str]:
             and r.get("status") == "ok"
             and r.get("experiment") == "context_rescaling"
             and p.get("unblind_sham")
-            and (stage == "cr_latent_fit" or p.get("variant", "primary") == variant)
+            and p.get("variant", "primary") == variant
         ):
             hits.append(r["run_id"])
     return hits
@@ -160,27 +155,6 @@ def archive(res: Path, dest: Path) -> None:
     if dest.exists():
         raise FileExistsError(f"{dest} exists; not overwriting")
     shutil.copytree(res, dest)
-
-
-def unblind_tasks(blinded: str) -> str:
-    """The blinded latent task list with ``--unblind-sham`` on every line."""
-    return "".join(f"{ln.strip()} --unblind-sham\n" for ln in blinded.splitlines() if ln.strip())
-
-
-def submit_latent(root: Path) -> int:
-    """Write latent_tasks/real_unblind.txt and submit it as one sbatch array."""
-    src = root / LATENT_TASKS
-    dst = src.with_name("real_unblind.txt")
-    dst.write_text(unblind_tasks(src.read_text()))
-    n = len(dst.read_text().splitlines())
-    cmd = [
-        "sbatch",
-        f"--array=0-{n - 1}",
-        f"--export=ALL,TASKS={dst.relative_to(root)}",
-        str(HERE / "latent_fit.slurm"),
-    ]
-    print(" ".join(cmd), flush=True)
-    return subprocess.run(cmd, cwd=root).returncode
 
 
 def submit_array(root: Path, marker: str) -> int:
@@ -209,8 +183,6 @@ def run_step(args: list[str], root: Path, config: Path) -> int:
             root / "archive" / f"context_rescaling_blinded_{stamp}",
         )
         return 0
-    if args == [LATENT]:
-        return submit_latent(root)
     if len(args) == 1 and args[0] in ARRAYS:
         return submit_array(root, args[0])
     if args[0] == ARCHIVE_CONVERTED:
@@ -229,7 +201,7 @@ def main() -> int:
     ap.add_argument("--config", required=True, type=Path)
     ap.add_argument("--i-confirm-unblinding", action="store_true")
     ap.add_argument("--workers", type=int, default=12)
-    ap.add_argument("--resume-from", type=int, default=1, choices=range(1, 16))
+    ap.add_argument("--resume-from", type=int, default=1, choices=range(1, 15))
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--ingest", action="store_true", help="new sessions delivered (§1.62 B)")
     ap.add_argument("--ingest-stamp", help="date stamp of the converted copy (default today)")
