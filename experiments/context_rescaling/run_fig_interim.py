@@ -86,8 +86,8 @@ def panel_partition(ax, per: pd.DataFrame) -> None:
     inc = per[per.included.fillna(False).astype(bool)]
     metrics = [
         ("u_behaviour_pre", "Unique, behaviour block", "0.1"),
-        ("u_territory_pre", "Unique, territory (nest distance)", "#CC79A7"),
-        ("r2only_labels_pre", "Labels-only model", "#56B4E9"),
+        ("u_territory_pre", "Unique, territory (nest dist.)", "#CC79A7"),
+        ("r2only_labels_pre", "Labels only", "#56B4E9"),
     ]
     off = (-0.25, 0.0, 0.25)
     for (col, lab, c), o in zip(metrics, off, strict=True):
@@ -109,6 +109,8 @@ def panel_partition(ax, per: pd.DataFrame) -> None:
         handletextpad=0.1,
         markerscale=2.5,
         ncol=3,
+        columnspacing=0.6,
+        frameon=False,
     )
 
 
