@@ -27,7 +27,8 @@ Steps (each a ledgered script, stopped at the first failure):
     sbatch. Collect with ``run_shared_collect.py --set real --unblind``.
 12. the territory array with sham post (§1.86 C): territory/real.txt plus
     ``--unblind``, submitted with sbatch. Collect with
-    ``run_territory_collect.py --set real --unblind`` (the test is the territory gain alone).
+    ``run_territory_collect.py --set real --unblind`` (the test is the territory gain
+    alone; the group-gain change is CI only).
 
 ``--ingest`` (§1.62 B), for a new delivery of sessions: three steps come
 first (copy work/context_rescaling/converted/ to

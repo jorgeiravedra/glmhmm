@@ -7,8 +7,11 @@
 ``sim``: per recovery run, phase summaries, pre->post change and the
 declared gates -> territory/sim_{phases,change}.csv, territory/sim_gates.csv.
 ``real``: per animal x phase summaries, per-animal change and, only when sham
-post is present (``--unblind``), GDX - sham with the exact Welch permutation
-test (two-sided, Holm over the two metrics) and the inverted 95 % CI.
+post is present (``--unblind``), GDX - sham with the inverted 95 % Welch
+permutation CI. Only Delta gamma_n gets a p (exact Welch permutation,
+two-sided; it is the only territory test, §1.86 C, so no Holm). The group-gain
+change ``dd_grp`` is descriptive (difference and CI, no p): its recovery gate
+failed (§1.85).
 
 Per animal: ΔR² are unweighted means over included populations; detection
 compares that mean with the max of the 20 label-swap null means. gamma_n is
@@ -197,38 +200,36 @@ def transfer_check(ph: pd.DataFrame) -> pd.DataFrame:
     return t
 
 
+TESTED = "dgamma_n"  # §1.86 C: the territory test is the gain alone
+DESCRIPTIVE = ("dd_grp",)  # §1.85: group gate failed, effect size and CI only
+
+
 def group_contrast(ch: pd.DataFrame) -> pd.DataFrame:
-    """GDX - sham per metric: exact Welch permutation p (two-sided, Holm) and 95 % CI."""
+    """GDX - sham: exact Welch permutation p for ``TESTED`` only; CI for all."""
     rows = []
     v = ch.set_index("animal")
-    for name in ("dgamma_n", "dd_grp"):
+    for name in (TESTED, *DESCRIPTIVE):
         x = v.loc[v.group == "gdx", name].dropna().to_numpy()
         y = v.loc[v.group == "sham", name].dropna().to_numpy()
         if len(y) < 2:
             rows.append(dict(metric=name, status="blinded", n_gdx=len(x), n_sham=len(y)))
             continue
-        t = permutation_test(x, y, "two-sided", "welch")
         lo, hi = permutation_ci(x, y, 0.95, "welch")
-        rows.append(
-            dict(
-                metric=name,
-                status="unblinded",
-                n_gdx=len(x),
-                n_sham=len(y),
-                diff=float(x.mean() - y.mean()),
-                ci_lo=lo,
-                ci_hi=hi,
-                p=t["p"],
-            )
+        row = dict(
+            metric=name,
+            role="test" if name == TESTED else "descriptive",
+            status="unblinded",
+            n_gdx=len(x),
+            n_sham=len(y),
+            diff=float(x.mean() - y.mean()),
+            ci_lo=lo,
+            ci_hi=hi,
+            p=np.nan,
         )
-    out = pd.DataFrame(rows)
-    if "p" in out and out.p.notna().any():
-        order = out.p.sort_values().index
-        m, run = out.p.notna().sum(), 0.0
-        for i, ix in enumerate(order):
-            run = max(run, min(1.0, out.p[ix] * (m - i)))
-            out.loc[ix, "p_holm"] = run
-    return out
+        if name == TESTED:
+            row["p"] = permutation_test(x, y, "two-sided", "welch")["p"]
+        rows.append(row)
+    return pd.DataFrame(rows)
 
 
 def main() -> int:

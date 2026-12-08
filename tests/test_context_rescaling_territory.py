@@ -203,3 +203,34 @@ def test_transfer_respects_relabelling():
     real = tr.cross_territory_transfer(pp)
     null = tr.cross_territory_transfer(pp, lab)
     assert (real["r2_same"] - real["r2_cross"]) > (null["r2_same"] - null["r2_cross"])
+
+
+def test_group_contrast_tests_gamma_only():
+    """§1.86 C: only Delta gamma_n gets a p (no Holm); dd_grp is CI only (§1.85)."""
+    import numpy as np
+    import pandas as pd
+
+    from experiments.context_rescaling import run_territory_collect as col
+    from glmhmm.evaluate import permutation_test
+
+    rng = np.random.default_rng(0)
+    groups = ["gdx"] * 6 + ["sham"] * 4
+    ch = pd.DataFrame(
+        dict(
+            animal=[f"a{i}" for i in range(10)],
+            group=groups,
+            dgamma_n=np.r_[rng.normal(-0.15, 0.05, 6), rng.normal(0.0, 0.05, 4)],
+            dd_grp=rng.normal(0, 1e-3, 10),
+        )
+    )
+    gc = col.group_contrast(ch).set_index("metric")
+    assert set(gc.status) == {"unblinded"}
+    assert gc.loc["dgamma_n", "role"] == "test"
+    assert gc.loc["dd_grp", "role"] == "descriptive"
+    assert np.isnan(gc.loc["dd_grp", "p"])
+    assert "p_holm" not in gc
+    x = ch.loc[ch.group == "gdx", "dgamma_n"].to_numpy()
+    y = ch.loc[ch.group == "sham", "dgamma_n"].to_numpy()
+    assert gc.loc["dgamma_n", "p"] == permutation_test(x, y, "two-sided", "welch")["p"]
+    for m in ("dgamma_n", "dd_grp"):
+        assert gc.loc[m, "ci_lo"] <= gc.loc[m, "diff"] <= gc.loc[m, "ci_hi"]
