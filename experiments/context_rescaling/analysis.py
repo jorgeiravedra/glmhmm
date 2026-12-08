@@ -1002,12 +1002,9 @@ def common_post_contexts(sessions: pd.DataFrame) -> set[tuple]:
     return set.intersection(*per)
 
 
-def restrict_post(prep: Prepared, contexts: set[tuple]) -> Prepared:
-    """Keep pre sessions and only the post sessions whose context is in ``contexts``."""
-    s = prep.sessions
-    ctx = pd.Series(list(map(tuple, s[CONTEXT].itertuples(index=False))), index=s.index)
-    keep = (s.phase != "post") | ctx.isin(contexts)
-    ses = s[keep].reset_index(drop=True)
+def subset_sessions(prep: Prepared, keep: pd.Series) -> Prepared:
+    """Keep the sessions where ``keep`` (aligned on ``prep.sessions``) is true."""
+    ses = prep.sessions[keep.to_numpy(bool)].reset_index(drop=True)
     return Prepared(
         sessions=ses,
         names=prep.names,
@@ -1016,3 +1013,17 @@ def restrict_post(prep: Prepared, contexts: set[tuple]) -> Prepared:
         null_r2=prep.null_r2,
         spec=prep.spec,
     )
+
+
+def restrict_post(prep: Prepared, contexts: set[tuple], both: bool = False) -> Prepared:
+    """Keep post sessions whose context is in ``contexts``; pre too if ``both`` (§1.93 G2)."""
+    s = prep.sessions
+    ctx = pd.Series(list(map(tuple, s[CONTEXT].itertuples(index=False))), index=s.index)
+    keep = ctx.isin(contexts) if both else (s.phase != "post") | ctx.isin(contexts)
+    return subset_sessions(prep, keep)
+
+
+def drop_trimmed(prep: Prepared, sessions_csv: pd.DataFrame) -> Prepared:
+    """Drop sessions whose leading excess frames were trimmed at conversion (§1.93 G1)."""
+    trimmed = set(sessions_csv.loc[sessions_csv.trimmed_start.fillna(0) > 0, "key"])
+    return subset_sessions(prep, ~prep.sessions.key.isin(trimmed))

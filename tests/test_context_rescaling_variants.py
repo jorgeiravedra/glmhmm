@@ -128,3 +128,94 @@ def test_territory_offsets_and_within_day_relabellings() -> None:
     stat = np.nanmedian(tc.offsets(C, H), axis=1)
     p = np.mean(np.abs(stat[1:]) >= abs(stat[0]) - 1e-12)
     assert p == pytest.approx(2 / 400)  # only the observed labelling and its mirror
+
+
+def _subset_prep():
+    import numpy as np
+    import pandas as pd
+
+    from experiments.context_rescaling import analysis as an
+    from experiments.context_rescaling.suffstats import session_stats
+
+    rows = []
+    for phase in ("pre", "post"):
+        for day in (1, 2):
+            for terr in ("home", "partner"):
+                rows.append(
+                    dict(
+                        key=f"a_{phase}_{day}_{terr}",
+                        animal="a",
+                        group="sham",
+                        phase=phase,
+                        day=day,
+                        territory=terr,
+                        partner="cdm",
+                        trimmed_start=3 if (phase, day, terr) == ("post", 2, "home") else 0,
+                    )
+                )
+    ses = pd.DataFrame(rows)
+    rng = np.random.default_rng(0)
+    stats = {k: session_stats(rng.normal(size=(20, 2)), rng.normal(size=(20, 1))) for k in ses.key}
+    return an, ses, an.Prepared(ses, ["x", "y"], np.array(["k", "k"]), stats)
+
+
+def test_context_matched_both_restricts_pre_too() -> None:
+    """§1.93 G2: --context-matched-both applies the context set to both phases."""
+    an, _ses, prep = _subset_prep()
+    ctx = {(1, "home", "cdm"), (2, "partner", "cdm")}
+    post_only = an.restrict_post(prep, ctx)
+    both = an.restrict_post(prep, ctx, both=True)
+    assert (post_only.sessions.phase == "pre").sum() == 4
+    assert len(both.sessions) == 4 and set(both.sessions.phase) == {"pre", "post"}
+    got = set(map(tuple, both.sessions[["day", "territory", "partner"]].itertuples(index=False)))
+    assert got == ctx and set(both.stats) == set(both.sessions.key)
+
+
+def test_drop_trimmed_removes_only_trimmed_sessions() -> None:
+    """§1.93 G1: sessions with trimmed_start > 0 are dropped, nothing else."""
+    an, ses, prep = _subset_prep()
+    sub = an.drop_trimmed(prep, ses)
+    assert list(sub.sessions.key) == [k for k in ses.key if k != "a_post_2_home"]
+    assert set(sub.stats) == set(sub.sessions.key)
+
+
+def test_checks_only_drops_stage_columns_and_refuses_blinded_fit(tmp_path, monkeypatch) -> None:
+    """--checks-only reruns the §1.18 stages on the saved fit; unblinded needs sham post fitted."""
+    import argparse
+
+    import pandas as pd
+    import pytest
+
+    from experiments.context_rescaling import run_analysis as ra
+
+    out = tmp_path / "res"
+    out.mkdir()
+    pd.DataFrame(dict(animal=["g", "s"], population=["p", "p"], included=[True, True])).to_csv(
+        out / "per_population.csv", index=False
+    )
+    pd.DataFrame(
+        dict(
+            animal=["g", "s"],
+            group=["gdx", "sham"],
+            post_fitted=[True, False],
+            Q1_transfer_loss=[0.1, float("nan")],
+            raw_scale_log_ratio=[0.5, float("nan")],
+            matched_defined=[True, False],
+        )
+    ).to_csv(out / "per_animal.csv", index=False)
+    seen = {}
+
+    def fake_checks(cfg, dirs, spec, per_df, sum_df, args, common, log, mark=None):
+        seen["cols"] = list(sum_df.columns)
+        return sum_df
+
+    monkeypatch.setattr(ra, "run_checks", fake_checks)
+    monkeypatch.setattr(ra.ledger, "rebuild", lambda root: None)
+    common = dict(experiment="context_rescaling", hash_cache=tmp_path / "h")
+    dirs = (tmp_path, tmp_path, out, tmp_path)
+    assert (
+        ra.checks_only({}, dirs, None, argparse.Namespace(unblind_sham=False), common, print) == 0
+    )
+    assert seen["cols"] == ["animal", "group", "post_fitted", "Q1_transfer_loss"]
+    with pytest.raises(ValueError, match="unblinded primary fit"):
+        ra.checks_only({}, dirs, None, argparse.Namespace(unblind_sham=True), common, print)

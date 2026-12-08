@@ -2,14 +2,20 @@
 """Model-free checks of the K = 1 model: kinematic kernels and Q4 (DECISIONS §1.42).
 
     python experiments/context_rescaling/run_modelfree.py \
-        --config experiments/context_rescaling/config.json [--workers 12]
+        --config experiments/context_rescaling/config.json [--workers 12] [--unblind-sham]
 
-Descriptive only. Sham post neural data are not read; behaviour labels
-(bout durations) are read for every group.
+Descriptive only. Without ``--unblind-sham`` sham post neural data are not read;
+behaviour labels (bout durations) are read for every group.
 
 Writes, in results/context_rescaling/: modelfree_kernels.csv,
 modelfree_kernel_summary.csv, modelfree_q4.csv, modelfree_q4_entries.csv,
 bout_durations.csv; curves in work/context_rescaling/modelfree_curves.pkl.
+
+``--unblind-sham`` (§1.93 D3; only from run_unblind.py, ``unblind_guard``
+stage ``cr_modelfree``) keeps the sham post sessions and writes every output
+with an ``_unblind`` suffix (modelfree_kernels_unblind.csv, ...,
+modelfree_curves_unblind.pkl), never over the blinded files. Animal indices
+(and so the null seeds) are the same as in the blinded run.
 """
 
 from __future__ import annotations
@@ -28,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from experiments.context_rescaling import modelfree as mf  # noqa: E402
+from experiments.context_rescaling import unblind_guard as guard  # noqa: E402
 from experiments.context_rescaling.convert import POPULATIONS, supercluster  # noqa: E402
 from experiments.context_rescaling.design import (  # noqa: E402
     SUPERCLUSTER_ORDER,
@@ -233,16 +240,25 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True, type=Path)
     ap.add_argument("--workers", type=int, default=12)
+    ap.add_argument(
+        "--unblind-sham", action="store_true", help="\u00a71.93 D3; only via run_unblind.py"
+    )
     a = ap.parse_args()
     cfg = json.loads(a.config.read_text())
     root = Path(cfg["project_root"])
     conv = root / cfg["output_dir"]
     out = root / "results" / "context_rescaling"
     spec = DesignSpec()
+    sfx = "_unblind" if a.unblind_sham else ""
+    params = vars(a) | {"config": str(a.config)}
+    if not a.unblind_sham:  # the blinded row keeps its earlier params
+        params.pop("unblind_sham")
+    else:  # §1.93 A: refuses unless run_unblind.py, clean, pinned, first look
+        guard.check(root, "cr_modelfree")
     with ledger.Run(
         root,
         "cr_modelfree",
-        params=vars(a) | {"config": str(a.config)},
+        params=params,
         config={
             "spec": spec.__dict__,
             "seed": SEED,
@@ -254,20 +270,26 @@ def main() -> int:
             conv / "labels.pkl",
             out / "per_population.csv",
         ],
-        output=out / "modelfree_kernels.csv",
+        output=out / f"modelfree_kernels{sfx}.csv",
         experiment=cfg["experiment"],
         hash_cache=root / "work" / "hashes",
     ) as run:
+        if a.unblind_sham:
+            run.metrics["sham_output"] = False
         neural, feats, labels, ses, affine = load(conv)
         bt = bout_table(ses, labels, spec)
-        duration_summary(bt).to_csv(out / "bout_durations.csv", index=False, float_format="%.5g")
+        duration_summary(bt).to_csv(
+            out / f"bout_durations{sfx}.csv", index=False, float_format="%.5g"
+        )
         pre = bt[bt.phase == "pre"]
         ref = {
             st: mf.bin_fractions(pre[pre.state == st].dur_s.to_numpy())
             for st in SUPERCLUSTER_ORDER
         }
-        # sham post neural data stay unread from here on
-        ses = ses[~((ses.group == "sham") & (ses.phase == "post"))]
+        # sham post neural data stay unread from here on (unless unblinded); the
+        # animal set, and so a_idx below, is the same either way (sham pre stays)
+        if not a.unblind_sham:
+            ses = ses[~((ses.group == "sham") & (ses.phase == "post"))]
         inc_tab = pd.read_csv(out / "per_population.csv")
         jobs = []
         for a_idx, (animal, sa) in enumerate(ses.groupby("animal")):
@@ -296,7 +318,9 @@ def main() -> int:
                 curves.update(c)
                 print(f"{job[0]}: done", flush=True)
         kdf = pd.concat(kern, ignore_index=True)
-        kdf.to_csv(out / "modelfree_kernels.csv", index=False, float_format="%.5g")
+        if a.unblind_sham:
+            run.metrics.update(sham_output=True, unblinded=True)  # next writes hold sham post
+        kdf.to_csv(out / f"modelfree_kernels{sfx}.csv", index=False, float_format="%.5g")
         summ = pd.concat(
             [
                 mf.kernel_summary(g).assign(group=grp, phase=ph)
@@ -305,12 +329,12 @@ def main() -> int:
             + [mf.kernel_summary(kdf[kdf.phase == "pre"]).assign(group="all", phase="pre")],
             ignore_index=True,
         )
-        summ.to_csv(out / "modelfree_kernel_summary.csv", index=False, float_format="%.5g")
+        summ.to_csv(out / f"modelfree_kernel_summary{sfx}.csv", index=False, float_format="%.5g")
         q4df = pd.DataFrame(q4)
-        q4df.to_csv(out / "modelfree_q4_entries.csv", index=False, float_format="%.5g")
+        q4df.to_csv(out / f"modelfree_q4_entries{sfx}.csv", index=False, float_format="%.5g")
         ratios = q4_ratios(q4df)
-        ratios.to_csv(out / "modelfree_q4.csv", index=False, float_format="%.5g")
-        with open(root / "work" / "context_rescaling" / "modelfree_curves.pkl", "wb") as f:
+        ratios.to_csv(out / f"modelfree_q4{sfx}.csv", index=False, float_format="%.5g")
+        with open(root / "work" / "context_rescaling" / f"modelfree_curves{sfx}.pkl", "wb") as f:
             pickle.dump(curves, f)
         allpre = summ[(summ.group == "all") & (summ.phase == "pre")]
         run.metrics.update(

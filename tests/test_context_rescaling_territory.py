@@ -221,16 +221,21 @@ def test_group_contrast_tests_gamma_only():
             group=groups,
             dgamma_n=np.r_[rng.normal(-0.15, 0.05, 6), rng.normal(0.0, 0.05, 4)],
             dd_grp=rng.normal(0, 1e-3, 10),
+            dgamma_n_notime=rng.normal(0, 0.05, 10),
         )
     )
     gc = col.group_contrast(ch).set_index("metric")
     assert set(gc.status) == {"unblinded"}
-    assert gc.loc["dgamma_n", "role"] == "test"
+    assert gc.loc["dgamma_n", "role"] == (
+        "test (exploratory, uncorrected, outside the confirmatory family)"
+    )
     assert gc.loc["dd_grp", "role"] == "descriptive"
     assert np.isnan(gc.loc["dd_grp", "p"])
     assert "p_holm" not in gc
     x = ch.loc[ch.group == "gdx", "dgamma_n"].to_numpy()
     y = ch.loc[ch.group == "sham", "dgamma_n"].to_numpy()
     assert gc.loc["dgamma_n", "p"] == permutation_test(x, y, "two-sided", "welch")["p"]
-    for m in ("dgamma_n", "dd_grp"):
+    assert gc.loc["dgamma_n_notime", "role"] == "descriptive"
+    assert np.isnan(gc.loc["dgamma_n_notime", "p"])
+    for m in ("dgamma_n", "dd_grp", "dgamma_n_notime"):
         assert gc.loc[m, "ci_lo"] <= gc.loc[m, "diff"] <= gc.loc[m, "ci_hi"]

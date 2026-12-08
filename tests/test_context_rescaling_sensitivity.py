@@ -8,6 +8,7 @@ import pytest
 
 from experiments.context_rescaling import analysis as an
 from experiments.context_rescaling import run_sensitivity as rs
+from experiments.context_rescaling import run_tests as rt
 
 
 def _rows(animal, group, pops, tl, shape=None, post=True, included=True):
@@ -51,7 +52,9 @@ def _layout(rng, sham_post: bool, effect: float = 0.0):
 
 def test_group_parts_are_blinded_without_sham_post() -> None:
     per_pop = _layout(np.random.default_rng(0), sham_post=False)
-    assert (rs.mixed_model(per_pop).status == "blinded").all()
+    mm = rs.mixed_model(per_pop)
+    assert (mm.status == "blinded").all() and mm.sd_ratio_obs.isna().all()
+    assert all(mm.sd_note[mm.question == q].eq(rs.LMM_SD_NOTE[q]).all() for q in rs.LMM_SD_NOTE)
     _, per_animal = an.esr1_contrast(per_pop)
     assert (rs.esr1_group(per_animal).status == "blinded").all()
 
@@ -60,8 +63,20 @@ def test_mixed_model_detects_a_planted_group_effect() -> None:
     mm = rs.mixed_model(_layout(np.random.default_rng(1), True, effect=0.05)).set_index("question")
     q1 = mm.loc["Q1"]
     assert q1.status == "ok" and q1.df == 8 and q1.p < 0.01
+    assert (mm.p_label == rt.P_EXPL).all()
     assert abs(q1.beta_gdx - 0.05) < 4 * q1.se  # coverage itself: tests/test_reml.py
     assert mm.loc["Q3a", "alternative"] == "two-sided"
+
+
+def test_mixed_model_reports_the_observed_sd_ratio() -> None:
+    per_pop = _layout(np.random.default_rng(2), True)
+    sham = per_pop.group == "sham"
+    per_pop.loc[sham, "tl_sym"] = 3.0 * per_pop.loc[sham, "tl_sym"]
+    mm = rs.mixed_model(per_pop).set_index("question")
+    m = per_pop.groupby(["group", "animal"]).tl_sym.mean()
+    want = m["sham"].std(ddof=1) / m["gdx"].std(ddof=1)
+    assert mm.loc["Q1", "sd_ratio_obs"] == pytest.approx(want) and want > 1.5
+    assert mm.loc["Q1", "sd_note"] == rs.LMM_SD_NOTE["Q1"]
 
 
 def test_common_post_contexts_and_restriction() -> None:

@@ -143,3 +143,49 @@ def test_day_weights_plant_on_day_variable_truth() -> None:
         post = sorted(round(float(out[f"post{d}"][0][0]) / scale, 6) for d in (1, 2, 3))
         devs = sorted({round(1 + s * v, 6) for v in (0.1, -0.2, 0.3) for s in (1, -1)})
         assert all(v in devs for v in post)  # post: plant(truth ± a permuted pre deviation)
+
+
+def test_seed_index_keeps_blinded_indices_for_gdx_and_t() -> None:
+    """§1.93 D2: adding sham animals leaves the GDX/T null seeds of the blinded run."""
+    import pandas as pd
+
+    from experiments.context_rescaling.run_s158_real import seed_index
+
+    blind = pd.DataFrame(dict(animal=["m1", "L1", "L1", "R1"], group=["t", "gdx", "gdx", "gdx"]))
+    b = seed_index(blind.animal, blind.group)
+    # the blinded run enumerated the sorted animals
+    assert b == {a: i for i, a in enumerate(sorted(set(blind.animal)))}
+    unb = pd.concat(
+        [blind, pd.DataFrame(dict(animal=["A0", "Z9"], group=["sham", "sham"]))],
+        ignore_index=True,
+    )
+    u = seed_index(unb.animal, unb.group)
+    assert {k: u[k] for k in b} == b and sorted(u.values()) == list(range(5))
+
+
+def test_q2c_group_contrast_welch_ci_no_p() -> None:
+    import pandas as pd
+
+    from experiments.context_rescaling.run_s158_real import group_contrast
+    from glmhmm.evaluate import permutation_ci
+
+    rng = np.random.default_rng(4)
+    x, y = rng.normal(1.0, 1.0, 6), rng.normal(0.0, 2.0, 4)
+    df = pd.DataFrame(
+        dict(
+            animal=[f"a{i}" for i in range(12)],
+            group=["gdx"] * 6 + ["sham"] * 4 + ["testosterone"] * 2,
+            Q2c=np.r_[x, y, 50.0, 60.0],
+        )
+    )
+    g = group_contrast(df, 6, 4).iloc[0]
+    assert g.status == "ok" and (g.n_gdx, g.n_sham) == (6, 4)
+    assert g["diff"] == pytest.approx(x.mean() - y.mean())  # testosterone not in it
+    lo, hi = permutation_ci(x, y, 0.95, "welch")
+    assert (g.ci_lo, g.ci_hi) == (lo, hi) and lo < g["diff"] < hi
+    assert not any(c.startswith("p") for c in g.index)
+    df.loc[9, "Q2c"] = np.nan  # a missing sham value: incomplete
+    assert group_contrast(df, 6, 4).iloc[0].status == "incomplete"
+    blinded = df[df.group != "sham"]
+    g = group_contrast(blinded, 6, 4).iloc[0]
+    assert g.status == "incomplete" and np.isnan(g.ci_lo) and np.isnan(g["diff"])

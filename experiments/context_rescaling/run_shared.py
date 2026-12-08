@@ -6,7 +6,10 @@
         [--sim gain:0] [--shifts 20] [--unblind]
 
 Real data: sham post sessions are dropped before any neural data are read
-unless ``--unblind`` (the pre-written unblinding step only). ``--sim
+unless ``--unblind`` (the pre-written unblinding step only), which first
+passes the one-look guard (``unblind_guard.check``, key = animal; §1.93 A) and
+records ``metrics.sham_output`` (true just before the first write or print
+that can hold a sham post value; ``--unblind`` with ``--sim`` is refused). ``--sim
 <scenario>:<seed>`` replaces each included population's signal by the §1.69
 recovery simulation (scenarios none, gain, sat, drop); the shared levels stay
 real. Populations: those included by the primary pre-surgery shift null.
@@ -30,6 +33,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from experiments.context_rescaling import unblind_guard as guard  # noqa: E402
 from experiments.context_rescaling.analysis import BEHAVIOUR, apply_variant  # noqa: E402
 from experiments.context_rescaling.convert import POPULATIONS  # noqa: E402
 from experiments.context_rescaling.design import DesignSpec, build_session  # noqa: E402
@@ -168,6 +172,13 @@ def analyse(
     return pd.DataFrame(rows)
 
 
+def unblind_check(root: Path, animal: str, scenario: str = "") -> None:
+    """Refuse an unblinded run unless the §1.93 A guard passes (no --sim with --unblind)."""
+    if scenario:
+        raise guard.UnblindRefusedError("--unblind with --sim is refused")
+    guard.check(root, "cr_shared", {"animal": animal})
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True, type=Path)
@@ -185,6 +196,8 @@ def main() -> int:
         raise ValueError(f"unknown scenario {scenario!r}")
     if scenario and a.animal not in SIM_ANIMALS:
         raise ValueError(f"recovery uses {SIM_ANIMALS}")
+    if a.unblind:
+        unblind_check(root, a.animal, scenario)
     sub = "sim" if scenario else ("real_unblind" if a.unblind else "real")
     tag = f"{scenario}_{seed}_{a.animal}" if scenario else a.animal
     out = res / "shared" / sub / f"{tag}.csv"
@@ -199,6 +212,7 @@ def main() -> int:
         experiment=cfg["experiment"],
         hash_cache=root / "work" / "hashes",
     ) as run:
+        run.metrics["sham_output"] = False
         ses = pd.read_csv(conv / "sessions.csv")
         ses = ses[(ses.status == "ok") & ses.labels_valid.astype(bool) & (ses.animal == a.animal)]
         if not a.unblind:
@@ -219,6 +233,7 @@ def main() -> int:
         df.insert(1, "group", ses.group.iloc[0])
         df.insert(2, "sim", a.sim)
         out.parent.mkdir(parents=True, exist_ok=True)
+        run.metrics["sham_output"] = True  # first write that can hold sham post values
         df.to_csv(out, index=False)
         run.metrics.update(n_populations=len(pops), n_rows=len(df))
     print(df.filter(regex="^(population|phase|r2_|d_g$|d_f$|g_sd|tl_)").round(5).to_string())

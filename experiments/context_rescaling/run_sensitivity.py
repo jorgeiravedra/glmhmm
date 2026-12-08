@@ -22,7 +22,11 @@ Writes, in results/context_rescaling/sensitivity/:
 ``mixed_model.csv``
     per response (Q1 tl_sym, Q3a Δu_bpool since §1.61): REML crossed random
     intercepts (animal, population), beta_GDX, SE, df = n_animals - 2, t, p
-    (Q1 one-sided GDX > sham, Q3a two-sided), 95 % t CI, variance components.
+    (Q1 one-sided GDX > sham, Q3a two-sided), 95 % t CI, variance components;
+    p_label (exploratory, uncorrected, outside the confirmatory family; §1.93 C.9);
+    the observed sham/GDX SD ratio of the per-animal means of the response
+    and the run_tests SD note (§1.93 G.3: the LMM assumes one animal variance
+    for both groups; tests/test_reml.py records its coverage at SD ratio 2).
 """
 
 from __future__ import annotations
@@ -40,10 +44,27 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from experiments.context_rescaling.analysis import ESR1_METRICS, esr1_contrast  # noqa: E402
+from experiments.context_rescaling.run_tests import P_EXPL, SD_NOTE  # noqa: E402
 from glmhmm import ledger  # noqa: E402
 from glmhmm.evaluate import permutation_ci, reml_random_intercepts  # noqa: E402
 
 RESPONSES = {"Q1": ("tl_sym", "greater"), "Q3a": ("q3a", "two-sided")}
+
+
+LMM_SD_NOTE = {  # the LMM's own behaviour at sham/GDX SD ratio 2 (slow test_reml, §1.93 G3)
+    "Q1": "LMM at sham/GDX SD ratio 2: one-sided level 0.072, 95 % coverage 0.916 (§1.93)",
+    "Q3a": "LMM at sham/GDX SD ratio 2: level 0.069, 95 % coverage 0.930 (§1.93)",
+}
+
+
+def observed_sd_ratio(d: pd.DataFrame, col: str) -> float:
+    """Sham / GDX SD (ddof 1) of the per-animal means of ``col`` (NaN if undefined)."""
+    m = d.groupby(["group", "animal"])[col].mean()
+    sd = {
+        g: m[g].std(ddof=1) if g in m.index.get_level_values(0) else np.nan
+        for g in ("gdx", "sham")
+    }
+    return float(sd["sham"] / sd["gdx"]) if sd["gdx"] > 0 else float("nan")
 
 
 def mixed_model(per_pop: pd.DataFrame) -> pd.DataFrame:
@@ -54,7 +75,14 @@ def mixed_model(per_pop: pd.DataFrame) -> pd.DataFrame:
     n_an = d.groupby("group").animal.nunique().reindex(["gdx", "sham"]).fillna(0)
     rows = []
     for q, (col, alt) in RESPONSES.items():
-        base = dict(question=q, response=col, n_gdx=int(n_an.gdx), n_sham=int(n_an.sham))
+        base = dict(
+            question=q,
+            response=col,
+            n_gdx=int(n_an.gdx),
+            n_sham=int(n_an.sham),
+            sd_ratio_obs=observed_sd_ratio(d, col),
+            sd_note=LMM_SD_NOTE.get(q, SD_NOTE),
+        )
         if n_an.sham < 2 or n_an.gdx < 2:
             rows.append(dict(base, status="blinded"))
             continue
@@ -78,6 +106,7 @@ def mixed_model(per_pop: pd.DataFrame) -> pd.DataFrame:
                 t=t,
                 alternative=alt,
                 p=float(p),
+                p_label=P_EXPL,  # §1.93 C.9
                 ci_lo=b - q975 * se,
                 ci_hi=b + q975 * se,
                 var_animal=float(r["variances"][0]),

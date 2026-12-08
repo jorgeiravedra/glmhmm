@@ -56,3 +56,39 @@ def test_ci_contains_the_observed_difference_and_is_ordered() -> None:
     d = x.mean() - y.mean()
     assert lo < d < hi
     assert permutation_test(x, y, "two-sided", shift=lo + 1e-6)["p"] > 0.05 - 1e-9
+
+
+@pytest.mark.parametrize("alternative", ["greater", "less"])
+def test_one_sided_bound_matches_a_brute_force_grid_inversion(alternative: str) -> None:
+    """6 vs 4, Welch: the bisection bound sits on the grid's accept/reject edge."""
+    rng = np.random.default_rng(4)
+    for _ in range(2):
+        x, y = rng.normal(0.8, 1.0, size=6), rng.normal(0.0, 2.0, size=4)
+        lo, hi = permutation_ci(x, y, 0.95, "welch", alternative=alternative)
+        d0 = x.mean() - y.mean()
+        sign = -1.0 if alternative == "greater" else 1.0
+        assert (hi if alternative == "greater" else lo) == sign * -np.inf
+        bound = lo if alternative == "greater" else hi
+        # Coarse grid from d0 outwards (the accepted set must be contiguous up to the bound),
+        # then a fine grid across the bound.
+        coarse = d0 + sign * 0.1 * np.arange(int(abs(bound - d0) / 0.1) + 3)
+        acc = np.array([_brute(x - d, y, alternative, "welch") > 0.05 for d in coarse])
+        n_in = int(abs(bound - d0) / 0.1)
+        assert acc[: n_in + 1].all() and not acc[-1]
+        fine = bound + sign * np.linspace(-0.02, 0.02, 21)
+        acc = np.array([_brute(x - d, y, alternative, "welch") > 0.05 for d in fine])
+        assert acc[0] and not acc[-1]
+        k = int(np.argmin(acc))  # first rejected grid point walking away from d0
+        lo_edge, hi_edge = sorted((fine[k - 1], fine[k]))
+        assert lo_edge - 1e-9 <= bound <= hi_edge + 1e-9
+
+
+def test_one_sided_lower_bound_is_tighter_than_two_sided_and_default_unchanged() -> None:
+    rng = np.random.default_rng(5)
+    x, y = rng.normal(1.0, 1.0, size=6), rng.normal(0.0, 1.0, size=4)
+    two = permutation_ci(x, y, 0.95, "welch")
+    assert two == permutation_ci(x, y, 0.95, "welch", alternative="two-sided")
+    lo1, hi1 = permutation_ci(x, y, 0.95, "welch", alternative="greater")
+    assert two[0] <= lo1 < x.mean() - y.mean() and hi1 == np.inf
+    with pytest.raises(ValueError):
+        permutation_ci(x, y, alternative="bigger")

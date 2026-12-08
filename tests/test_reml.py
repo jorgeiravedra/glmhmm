@@ -67,23 +67,27 @@ REAL = {
 }
 
 
-@pytest.mark.slow
-@pytest.mark.parametrize("which", ["q1", "q3a", "q3a_pool"])
-def test_matched_layout_coverage_and_level(which: str) -> None:
-    """6 vs 4 animals, 22 populations, ~17 included each: unbiased, CI covers, level held."""
+def _matched_layout(which: str, sd_ratio: float = 1.0, n_rep: int = 2000, seed: int = 3):
+    """6 vs 4 animals, 22 populations, ~17 included each, no group effect.
+
+    ``sd_ratio`` scales the sham animals' animal intercepts and residuals (the
+    population effects are crossed and shared), so the sham/GDX SD ratio of the
+    per-animal means is ``sd_ratio``. Returns (estimates, coverage, one-sided level).
+    """
     s2, sa, sp = REAL[which]
-    rng = np.random.default_rng(3)
-    n_rep, n_an = 2000, 10
+    rng = np.random.default_rng(seed)
+    n_an = 10
     gdx = np.r_[np.ones(6), np.zeros(4)]
+    scale = np.where(gdx == 1, 1.0, sd_ratio)
     est, cover, reject = [], 0, 0
     tq = stats.t.ppf(0.975, n_an - 2)
     for _ in range(n_rep):
         keep = rng.random((n_an, 22)) < 17 / 22
         a, pop = np.nonzero(keep)
         y = (
-            rng.normal(0, np.sqrt(sa), n_an)[a]
+            (rng.normal(0, np.sqrt(sa), n_an) * scale)[a]
             + rng.normal(0, np.sqrt(sp), 22)[pop]
-            + rng.normal(0, np.sqrt(s2), len(a))
+            + rng.normal(0, np.sqrt(s2), len(a)) * scale[a]
         )
         X = np.column_stack([np.ones(len(a)), gdx[a]])
         r = fit(y, X, [a, pop])
@@ -91,11 +95,38 @@ def test_matched_layout_coverage_and_level(which: str) -> None:
         est.append(b)
         cover += abs(b) <= tq * se
         reject += stats.t.sf(b / se, n_an - 2) <= 0.05
-    est = np.array(est)
+    return np.array(est), cover / n_rep, reject / n_rep
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("which", ["q1", "q3a", "q3a_pool"])
+def test_matched_layout_coverage_and_level(which: str) -> None:
+    """6 vs 4 animals, 22 populations, ~17 included each: unbiased, CI covers, level held."""
+    est, cover, level = _matched_layout(which)
     print(
-        f"{which}: bias/SD {est.mean() / est.std():.3f}, coverage {cover / n_rep:.4f}, "
-        f"level {reject / n_rep:.4f}"
+        f"{which}: bias/SD {est.mean() / est.std():.3f}, coverage {cover:.4f}, level {level:.4f}"
     )
-    assert abs(est.mean()) < 3 * est.std() / np.sqrt(n_rep)
-    assert 0.93 <= cover / n_rep <= 0.97
-    assert reject / n_rep <= 0.06
+    assert abs(est.mean()) < 3 * est.std() / np.sqrt(len(est))
+    assert 0.93 <= cover <= 0.97
+    assert level <= 0.06
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("which", ["q1", "q3a_pool"])
+def test_matched_layout_coverage_at_sd_ratio_2(which: str) -> None:
+    """Same layout with sham/GDX SD ratio 2 (§1.93 G.3): recorded, not assumed nominal.
+
+    The LMM assumes one animal variance for both groups; with the larger
+    variance in the smaller group the pooled SE is too small (by ~13 % for a
+    two-sample pooled-t analogue), so coverage is expected below 0.95. The
+    bounds are declared from that approximation before the run, not fitted
+    to it.
+    """
+    est, cover, level = _matched_layout(which, sd_ratio=2.0)
+    print(
+        f"{which} SD ratio 2: bias/SD {est.mean() / est.std():.3f}, coverage {cover:.4f}, "
+        f"level {level:.4f}"
+    )
+    assert abs(est.mean()) < 3 * est.std() / np.sqrt(len(est))
+    assert 0.85 <= cover <= 0.97
+    assert level <= 0.10

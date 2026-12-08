@@ -9,8 +9,8 @@
 #SBATCH --error=/scratch/gpfs/AFALKNER/jmig/glmhmm/logs/ctx_analysis_%j.err
 #
 # context_rescaling: per-animal fits and Q1-Q4 summaries (run_analysis.py).
-# Sham post data stays blinded unless AN_ARGS=--unblind-sham (run once, for
-# the confirmatory tests; DECISIONS.md §1.2).
+# Sham post data stays blinded. Unblinded runs happen only inside
+# run_unblind.py (unblind_guard refuses a direct --unblind-sham; §1.93 A).
 #
 #   sbatch experiments/context_rescaling/analysis.slurm
 #   sbatch --export=ALL,AN_ARGS="--reprepare" experiments/context_rescaling/analysis.slurm

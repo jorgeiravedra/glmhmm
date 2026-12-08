@@ -500,6 +500,8 @@ def test_zscore_constants_from_hdf5(tmp_path) -> None:
         for (grp, day), (mu, sd) in truth.items():
             x = mu + sd * rng.normal(size=3000)
             f[f"ca_signal/final/A/single_session/{grp}/rcamp/{day}/home/balbc/MPOA"] = x
+            # zdff is an affine copy of sgolay (§1.91); the fit reads sgolay (§1.93 C7)
+            f[f"ca_signal/sgolay/A/single_session/{grp}/rcamp/{day}/home/balbc/MPOA"] = x
             f[f"ca_signal/zdff/A/{grp}/rcamp/{day}/home/balbc/MPOA"] = (x - mu) / sd
     c = zscore_constants(path, ["A"])
     for (grp, _), (mu, sd) in truth.items():

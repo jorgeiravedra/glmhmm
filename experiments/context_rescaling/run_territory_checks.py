@@ -6,7 +6,9 @@
 
 Descriptive, n = animals. Sham post sessions are dropped right after
 ``neural.pkl`` is loaded (it is one pickle) and before anything is computed,
-unless ``--unblind-sham`` (run_unblind.py only, §1.51 C).
+unless ``--unblind-sham`` (run_unblind.py only, §1.51 C; ``unblind_guard``
+stage ``cr_territory_checks``, §1.93 A), which writes every file below with an
+``_unblind`` suffix, never over the blinded files.
 Session means are day-centred per population (each day's z-score is shared
 by its 6 sessions). Populations: those included in the primary analysis.
 
@@ -22,10 +24,13 @@ Writes, in results/context_rescaling/variants/:
 ``territory_habituation.csv``
     per animal x pre day: the offset, and its slope over days.
 ``variant_compare.csv``
-    per animal: Q1, Q3a, Q3b for primary, drift and context; the territory
-    split (u_nest, u_homeconst) and, from the context variant, u_homeconst
-    given partner and u_partner, pre and post. The order variant is not
-    reported (invalid, §1.47).
+    per animal: Q1, Q3a_pool, Q3b for primary, drift and context; the
+    territory split (u_nest, u_homeconst) and, from the context variant,
+    u_homeconst given partner and u_partner, pre and post. The order variant
+    is not reported (invalid, §1.47). Q3a is Q3a_pool, the test measure
+    (§1.58 C, §1.61); Q3a_delta_u_behaviour is superseded and no longer listed
+    (§1.93 D5, also in the blinded file). Unblinded, the context-variant
+    columns are dropped: that variant is not refit with sham post (§1.93 D5).
 """
 
 from __future__ import annotations
@@ -43,6 +48,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from experiments.context_rescaling import unblind_guard as guard  # noqa: E402
 from glmhmm import ledger  # noqa: E402
 
 SEED = 20261205
@@ -135,6 +141,7 @@ def animal_checks(df: pd.DataFrame, rng: np.random.Generator) -> dict:
         offset=float(stat[0]),
         frac_pops_home_higher=float(np.mean(obs[np.isfinite(obs)] > 0)),
         p_perm=float(np.mean(np.abs(stat[1:]) >= abs(stat[0]) - 1e-12)),
+        p_label="exploratory, uncorrected, outside the confirmatory family",
         n_perm=len(H) - 1,
         sd_diff=float(np.nanmedian(sd_diff)),
         frac_pops_home_sd_higher=float(np.mean(sd_diff[np.isfinite(sd_diff)] > 0)),
@@ -159,29 +166,34 @@ def habituation(df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def variant_compare(res: Path) -> pd.DataFrame:
-    """Per animal: confirmatory summaries across variants and the territory split."""
-    q = ["Q1_transfer_loss", "Q3a_delta_u_behaviour", "Q3b_delta_u_territory"]
+def variant_compare(res: Path, unblind: bool = False) -> pd.DataFrame:
+    """Per animal: confirmatory summaries across variants and the territory split.
+
+    ``unblind`` drops the context variant, which is not refit with sham post
+    (§1.93 D5), so no blinded column sits next to unblinded ones.
+    """
+    q = ["Q1_transfer_loss", "Q3a_pool", "Q3b_delta_u_territory"]
+    variants = [("primary", res), ("drift", res / "variants" / "drift")]
+    if not unblind:
+        variants.append(("context", res / "variants" / "context"))
     parts = {}
-    for v, path in (
-        ("primary", res),
-        ("drift", res / "variants" / "drift"),
-        ("context", res / "variants" / "context"),
-    ):
+    for v, path in variants:
         a = pd.read_csv(path / "per_animal.csv").set_index("animal")
         parts[v] = a[[*(["group"] if v == "primary" else []), *q]]
     out = pd.concat(parts, axis=1)
     out.columns = ["_".join(c) for c in out.columns]
     prim = pd.read_csv(res / "per_population.csv")
-    ctx = pd.read_csv(res / "variants" / "context" / "per_population.csv")
+    ctx = None if unblind else pd.read_csv(res / "variants" / "context" / "per_population.csv")
     inc = prim[prim.included.fillna(False).astype(bool)][["animal", "population"]]
     key = ["animal", "population"]
     for ph in ("pre", "post"):
         p = inc.merge(prim[[*key, f"u_nest_{ph}", f"u_homeconst_{ph}"]], on=key)
-        c = inc.merge(ctx[[*key, f"u_homeconst_{ph}", f"u_partner_{ph}"]], on=key)
         pm = p.groupby("animal")[[f"u_nest_{ph}", f"u_homeconst_{ph}"]].mean()
-        cm = c.groupby("animal")[[f"u_homeconst_{ph}", f"u_partner_{ph}"]].mean()
-        out = out.join(pm.add_prefix("primary_")).join(cm.add_prefix("context_"))
+        out = out.join(pm.add_prefix("primary_"))
+        if ctx is not None:
+            c = inc.merge(ctx[[*key, f"u_homeconst_{ph}", f"u_partner_{ph}"]], on=key)
+            cm = c.groupby("animal")[[f"u_homeconst_{ph}", f"u_partner_{ph}"]].mean()
+            out = out.join(cm.add_prefix("context_"))
     return out.reset_index()
 
 
@@ -195,6 +207,9 @@ def main() -> int:
     conv = root / cfg["output_dir"]
     res = root / "results" / "context_rescaling"
     out = res / "variants"
+    sfx = "_unblind" if a.unblind_sham else ""
+    if a.unblind_sham:  # §1.93 A: refuses unless run_unblind.py, clean, pinned, first look
+        guard.check(root, "cr_territory_checks")
     with ledger.Run(
         root,
         "cr_territory_checks",
@@ -202,10 +217,12 @@ def main() -> int:
         config={"seed": SEED, "max_enum": MAX_ENUM, "n_random": N_RANDOM},
         seed=SEED,
         data=[conv / "neural.pkl", conv / "sessions.csv", res / "per_population.csv"],
-        output=out / "territory_checks.csv",
+        output=out / f"territory_checks{sfx}.csv",
         experiment=cfg["experiment"],
         hash_cache=root / "work" / "hashes",
     ) as run:
+        if a.unblind_sham:
+            run.metrics["sham_output"] = False
         ses = pd.read_csv(conv / "sessions.csv")
         ses = ses[(ses.status == "ok") & ses.labels_valid.astype(bool)]
         if not a.unblind_sham:
@@ -224,7 +241,9 @@ def main() -> int:
             for (an, g, ph), d in df.groupby(["animal", "group", "phase"])
         ]
         checks = pd.DataFrame(rows)
-        checks.to_csv(out / "territory_checks.csv", index=False, float_format="%.5g")
+        if a.unblind_sham:
+            run.metrics.update(sham_output=True, unblinded=True)  # next writes hold sham post
+        checks.to_csv(out / f"territory_checks{sfx}.csv", index=False, float_format="%.5g")
         partner = (
             df.groupby(["animal", "group", "phase", "home", "partner", "population"])
             .c.mean()
@@ -233,11 +252,11 @@ def main() -> int:
             .rename("median_c")
             .reset_index()
         )
-        partner.to_csv(out / "territory_partner.csv", index=False, float_format="%.5g")
+        partner.to_csv(out / f"territory_partner{sfx}.csv", index=False, float_format="%.5g")
         hab = habituation(df)
-        hab.to_csv(out / "territory_habituation.csv", index=False, float_format="%.5g")
-        vc = variant_compare(res)
-        vc.to_csv(out / "variant_compare.csv", index=False, float_format="%.5g")
+        hab.to_csv(out / f"territory_habituation{sfx}.csv", index=False, float_format="%.5g")
+        vc = variant_compare(res, unblind=a.unblind_sham)
+        vc.to_csv(out / f"variant_compare{sfx}.csv", index=False, float_format="%.5g")
         pre = checks[checks.phase == "pre"]
         run.metrics.update(
             n_animals_home_higher_pre=int((pre.offset > 0).sum()),

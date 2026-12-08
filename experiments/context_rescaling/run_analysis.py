@@ -31,7 +31,14 @@ primary per_population.csv, outputs in results/context_rescaling/variants/
 animal's post sessions to the contexts present in all sham animals' post
 data (from sessions.csv), reusing prepared.pkl; outputs in variants/ctxmatch/.
 With --variant drift it reuses prepared_drift.pkl instead; outputs in
-variants/drift_ctxmatch/ (§1.56).
+variants/drift_ctxmatch/ (§1.56). --context-matched-both (§1.93 G2) restricts
+pre as well, so pre and post cover the same contexts (variants/<v>_ctxboth/).
+--drop-trimmed (§1.93 G1) drops the sessions trimmed at conversion
+(variants/<v>_droptrim/).
+--checks-only reruns only the §1.18 stages on the saved primary fit (its own
+guarded unblinding step, cr_checks).
+--unblind-sham runs only from run_unblind.py (unblind_guard, §1.93 A): nothing
+about sham post is printed or written until every animal has been fitted.
 --workers runs animals in parallel processes
 (BLAS capped at one thread each, as the single-CPU job).
 """
@@ -52,6 +59,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from experiments.context_rescaling import unblind_guard as guard  # noqa: E402
 from experiments.context_rescaling.analysis import (  # noqa: E402
     VARIANTS,
     Prepared,
@@ -61,6 +69,7 @@ from experiments.context_rescaling.analysis import (  # noqa: E402
     common_post_contexts,
     day_stats,
     decay_profile,
+    drop_trimmed,
     prepare,
     restrict_post,
 )
@@ -85,7 +94,26 @@ def load(conv: Path):
     return (*out, ses, affine)
 
 
-def stage_scale(cfg, root, out_dir, per_df, sum_df, unblind, common) -> pd.DataFrame:
+RESID_MAX = 1e-6  # §1.93 C7 residual guard on the affine zdff = (sgolay - mu) / sigma fit
+STAGE_COLS = (  # per_animal.csv columns added by the §1.18 stages (dropped by --checks-only)
+    "raw_scale_log_ratio",
+    "behaviour_shift_auc",
+    "fold_auc",
+    "kept_pre",
+    "kept_post",
+    "matched_defined",
+    "matched_Q1_transfer_loss",
+    "matched_Q2_reshape_ll",
+    "matched_diag_shape_loss",
+    "matched_rescale_recoverable",
+)
+
+
+def _noop() -> None:
+    return None
+
+
+def stage_scale(cfg, root, out_dir, per_df, sum_df, unblind, common, mark=_noop) -> pd.DataFrame:
     """§1.18 B.1: per-day z-score constants and the raw-scale ratio (sham post blinded)."""
     traces = (root / cfg["data_root"]).resolve() / cfg["inputs"]["traces"]
     with ledger.Run(
@@ -98,6 +126,12 @@ def stage_scale(cfg, root, out_dir, per_df, sum_df, unblind, common) -> pd.DataF
         **common,
     ) as run:
         const = zscore_constants(traces, sum_df.animal, [] if unblind else ["sham"])
+        worst = float(const.max_resid_z.max())
+        if not worst <= RESID_MAX:  # §1.93 C7: zdff must be an affine copy of sgolay
+            raise ValueError(
+                f"max_resid_z {worst:.3g} > {RESID_MAX}: zdff is not affine in sgolay"
+            )
+        mark()  # first write that can hold sham post values
         const.to_csv(out_dir / "zscore_constants.csv", index=False)
         ratio = scale_ratio(const)
         inc = per_df.loc[per_df.included.fillna(False).astype(bool), ["animal", "population"]]
@@ -140,7 +174,9 @@ def stage_behaviour(feats, labels, ses, affine, spec, root, out_dir, work, sum_d
     return sum_df.merge(beh, on="animal", how="left"), masks
 
 
-def stage_matched(neural, feats, labels, ses, affine, spec, masks, per_df, sum_df, args, ctx):
+def stage_matched(
+    neural, feats, labels, ses, affine, spec, masks, per_df, sum_df, args, ctx, mark=_noop
+):
     """§1.18 C.2: Q1/Q2 on common-support frames; inclusion fixed from the primary run."""
     root, out_dir, common, log = ctx
     use = ses.copy()
@@ -184,9 +220,73 @@ def stage_matched(neural, feats, labels, ses, affine, spec, masks, per_df, sum_d
                 )
             )
         out = pd.DataFrame(rows)
+        mark()
         out.to_csv(out_dir / "per_animal_matched.csv", index=False)
         run.metrics.update(n_defined=int(out.matched_defined.sum()))
     return sum_df.merge(out.drop(columns="group"), on="animal", how="left")
+
+
+def run_checks(cfg, dirs, spec, per_df, sum_df, args, common, log, mark=_noop) -> pd.DataFrame:
+    """The §1.18 B and C stages on a finished primary fit; rewrites per_animal.csv.
+
+    ``mark`` is called right before each write that can hold sham post values.
+    """
+    root, conv, out_dir, work = dirs
+    sum_df = stage_scale(cfg, root, out_dir, per_df, sum_df, args.unblind_sham, common, mark)
+    neural, feats, labels, ses, affine = load(conv)
+    sum_df, masks = stage_behaviour(
+        feats, labels, ses, affine, spec, root, out_dir, work, sum_df, common
+    )
+    sum_df = stage_matched(
+        neural,
+        feats,
+        labels,
+        ses,
+        affine,
+        spec,
+        masks,
+        per_df,
+        sum_df,
+        args,
+        (root, out_dir, common, log),
+        mark,
+    )
+    mark()
+    sum_df.to_csv(out_dir / "per_animal.csv", index=False)
+    return sum_df
+
+
+def checks_only(cfg, dirs, spec, args, common, log) -> int:
+    """``--checks-only``: rerun the §1.18 stages on the saved primary fit (§1.93 review).
+
+    Unblinded, this is its own guarded step (``cr_checks``) so that a failure in
+    the stages after the primary fit does not need a second fit look.
+    """
+    root, _, out_dir, _ = dirs
+    per_df = pd.read_csv(out_dir / "per_population.csv")
+    sum_df = pd.read_csv(out_dir / "per_animal.csv")
+    sum_df = sum_df.drop(columns=[c for c in STAGE_COLS if c in sum_df])
+    with ledger.Run(
+        root,
+        "cr_checks",
+        params={"unblind_sham": args.unblind_sham},
+        config={"section": "1.18 B-C", "stages": ["cr_scale", "cr_behaviour", "cr_matched"]},
+        data=[out_dir / "per_population.csv", out_dir / "per_animal.csv"],
+        output=out_dir / "per_animal.csv",
+        **common,
+    ) as run:
+        run.metrics["sham_output"] = False
+        if args.unblind_sham and not sum_df.loc[sum_df.group == "sham", "post_fitted"].all():
+            raise ValueError("--checks-only --unblind-sham needs the unblinded primary fit")
+
+        def mark() -> None:  # a stage failing before its first sham write is not a look
+            run.metrics["sham_output"] = True
+
+        sum_df = run_checks(cfg, dirs, spec, per_df, sum_df, args, common, log, mark)
+    pd.set_option("display.width", 220)
+    print(sum_df.round(4).to_string(index=False))
+    ledger.rebuild(root)
+    return 0
 
 
 def shared_gains(prep, animal: str, per_pop: pd.DataFrame) -> dict[str, float]:
@@ -238,7 +338,8 @@ def run_one(job: tuple) -> tuple[pd.DataFrame, dict, pd.DataFrame, pd.DataFrame]
     return df, summ, kern, prof
 
 
-def main() -> int:
+def _parse() -> tuple[argparse.Namespace, list[str]]:
+    """Parse and validate the command line; also return the session-subset flag used."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True, type=Path)
     ap.add_argument("--unblind-sham", action="store_true")
@@ -252,17 +353,40 @@ def main() -> int:
         action="store_true",
         help="§1.51 B: post restricted to contexts present in every sham animal's post data",
     )
+    ap.add_argument(
+        "--context-matched-both",
+        action="store_true",
+        help="§1.93 G2: pre and post restricted to the §1.51 B contexts",
+    )
+    ap.add_argument(
+        "--drop-trimmed", action="store_true", help="§1.93 G1: drop sessions trimmed at conversion"
+    )
+    ap.add_argument(
+        "--checks-only", action="store_true", help="rerun the §1.18 stages on the saved fit"
+    )
     args = ap.parse_args()
-    if args.context_matched and args.variant not in ("primary", "drift"):
-        ap.error("--context-matched combines only with the primary or drift design")
-    cfg = json.loads(args.config.read_text())
-    root = Path(cfg["project_root"])
-    conv = root / cfg["output_dir"]
-    work = root / "work" / "context_rescaling"
-    primary_dir = root / "results" / "context_rescaling"
+    if args.checks_only and (args.variant != "primary" or args.skip_checks):
+        ap.error("--checks-only applies to the primary design (without --skip-checks)")
+    subset = [
+        n for n in ("context_matched", "context_matched_both", "drop_trimmed") if getattr(args, n)
+    ]
+    if args.checks_only and subset:
+        ap.error("--checks-only takes no session-subset flag")
+    if len(subset) > 1:
+        ap.error("--context-matched, --context-matched-both and --drop-trimmed are exclusive")
+    if subset and args.variant not in ("primary", "drift"):
+        ap.error(f"--{subset[0].replace('_', '-')} combines only with the primary or drift design")
+    return args, subset
+
+
+def _layout(args, subset: list[str], work: Path, primary_dir: Path) -> tuple:
+    """Return (variant, out_dir, prep_path, n_shifts) for the requested design."""
     variant = args.variant
-    if args.context_matched:  # reuses the design's statistics, restricted below
-        variant = "ctxmatch" if args.variant == "primary" else f"{args.variant}_ctxmatch"
+    if subset:  # reuses the design's statistics, restricted below
+        tag = {"context_matched": "ctxmatch", "context_matched_both": "ctxboth"}.get(
+            subset[0], "droptrim"
+        )
+        variant = tag if args.variant == "primary" else f"{args.variant}_{tag}"
         out_dir = primary_dir / "variants" / variant
         stem = "" if args.variant == "primary" else f"_{args.variant}"
         prep_path, n_shifts = work / f"prepared{stem}.pkl", 0
@@ -271,6 +395,32 @@ def main() -> int:
     else:  # §1.44: inclusion from primary, so no shift null
         out_dir = primary_dir / "variants" / variant
         prep_path, n_shifts = work / f"prepared_{variant}.pkl", 0
+    return variant, out_dir, prep_path, n_shifts
+
+
+def _restrict(prep: Prepared, args, conv: Path, variant: str, log) -> tuple:
+    """Apply the session-subset flag; return (prep, contexts)."""
+    contexts: list = []
+    if args.context_matched or args.context_matched_both:
+        ctx = common_post_contexts(pd.read_csv(conv / "sessions.csv"))
+        prep = restrict_post(prep, ctx, both=args.context_matched_both)
+        contexts = sorted([int(d), str(t), str(p)] for d, t, p in ctx)
+        log(f"{variant}: {len(contexts)} contexts; {len(prep.sessions)} sessions")
+    if args.drop_trimmed:
+        n0 = len(prep.sessions)
+        prep = drop_trimmed(prep, pd.read_csv(conv / "sessions.csv"))
+        log(f"{variant}: dropped {n0 - len(prep.sessions)} trimmed sessions")
+    return prep, contexts
+
+
+def main() -> int:
+    args, subset = _parse()
+    cfg = json.loads(args.config.read_text())
+    root = Path(cfg["project_root"])
+    conv = root / cfg["output_dir"]
+    work = root / "work" / "context_rescaling"
+    primary_dir = root / "results" / "context_rescaling"
+    variant, out_dir, prep_path, n_shifts = _layout(args, subset, work, primary_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
 
@@ -279,7 +429,12 @@ def main() -> int:
 
     spec = DesignSpec()
     common = dict(experiment=cfg["experiment"], hash_cache=root / "work" / "hashes")
-    if not args.context_matched and (args.reprepare or not prep_path.exists()):
+    if args.unblind_sham:  # §1.93 A: only from run_unblind.py; before any read or prepare
+        key = ("cr_checks", {}) if args.checks_only else ("cr_fit", {"variant": variant})
+        guard.check(root, *key)
+    if args.checks_only:
+        return checks_only(cfg, (root, conv, out_dir, work), spec, args, common, log)
+    if not subset and (args.reprepare or not prep_path.exists()):
         with ledger.Run(
             root,
             "cr_prepare",
@@ -300,12 +455,7 @@ def main() -> int:
             run.metrics.update(n_sessions=len(prep.sessions), n_columns=len(prep.names))
     with open(prep_path, "rb") as f:
         prep = pickle.load(f)
-    contexts: list = []
-    if args.context_matched:
-        ctx = common_post_contexts(pd.read_csv(conv / "sessions.csv"))
-        prep = restrict_post(prep, ctx)
-        contexts = sorted([int(d), str(t), str(p)] for d, t, p in ctx)
-        log(f"context-matched: {len(contexts)} contexts; {len(prep.sessions)} sessions")
+    prep, contexts = _restrict(prep, args, conv, variant, log)
 
     with ledger.Run(
         root,
@@ -313,15 +463,17 @@ def main() -> int:
         params={"unblind_sham": args.unblind_sham, "variant": variant, "workers": args.workers},
         config={
             "spec": prep.spec.__dict__,
-            "blinding": "sham post withheld",
+            "blinding": "sham post included" if args.unblind_sham else "sham post withheld",
             "variant": variant,
             "inclusion": "own" if variant == "primary" else "primary per_population.csv",
             "contexts": contexts,
+            "drop_trimmed": bool(args.drop_trimmed),
         },
         data=[prep_path] + ([] if variant == "primary" else [primary_dir / "per_population.csv"]),
         output=out_dir / "per_population.csv",
         **common,
     ) as run:
+        run.metrics["sham_output"] = False
         groups = prep.sessions.groupby("animal").group.first()
         inc_tab = None
         if variant != "primary":
@@ -341,9 +493,10 @@ def main() -> int:
                 summ.append(s)
                 kern.append(k)
                 prof.append(pr)
-                log(f"{s['animal']} ({s['group']}): {s}")
+                log(f"{s['animal']} ({s['group']}) fitted")  # values printed after all fits
         per_df = pd.concat(per, ignore_index=True)
         sum_df = pd.DataFrame(summ)
+        run.metrics["sham_output"] = True  # first write that can hold sham post values
         per_df.to_csv(out_dir / "per_population.csv", index=False)
         sum_df.to_csv(out_dir / "per_animal.csv", index=False)
         pd.concat(prof, ignore_index=True).to_csv(out_dir / "decay_profiles.csv", index=False)
@@ -356,25 +509,9 @@ def main() -> int:
             n_included=int(per_df.included.fillna(False).sum()),
         )
     if not args.skip_checks and variant == "primary":  # §1.18 B and C
-        sum_df = stage_scale(cfg, root, out_dir, per_df, sum_df, args.unblind_sham, common)
-        neural, feats, labels, ses, affine = load(conv)
-        sum_df, masks = stage_behaviour(
-            feats, labels, ses, affine, spec, root, out_dir, work, sum_df, common
+        sum_df = run_checks(
+            cfg, (root, conv, out_dir, work), spec, per_df, sum_df, args, common, log
         )
-        sum_df = stage_matched(
-            neural,
-            feats,
-            labels,
-            ses,
-            affine,
-            spec,
-            masks,
-            per_df,
-            sum_df,
-            args,
-            (root, out_dir, common, log),
-        )
-        sum_df.to_csv(out_dir / "per_animal.csv", index=False)
     pd.set_option("display.width", 220)
     print(sum_df.round(4).to_string(index=False))
     ledger.rebuild(root)

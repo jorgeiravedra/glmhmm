@@ -13,7 +13,9 @@ onset contributions (``analysis.entry_decomposition``). Descriptive only.
 
 Writes results/context_rescaling/entry_eta.csv (state x lag) and
 entry_state_means.csv (per state label). Sham post neural data are not read
-unless --unblind-sham.
+unless --unblind-sham (§1.93 D3; only from run_unblind.py, ``unblind_guard``
+stage ``cr_entry``), which writes entry_eta_unblind.csv and
+entry_state_means_unblind.csv instead, never over the blinded files.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from experiments.context_rescaling import unblind_guard as guard  # noqa: E402
 from experiments.context_rescaling.analysis import (  # noqa: E402
     ENTRY_WINDOW_S,
     EntrySession,
@@ -87,7 +90,9 @@ def pre_alpha(designs, q: int) -> float | None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True, type=Path)
-    ap.add_argument("--unblind-sham", action="store_true")
+    ap.add_argument(
+        "--unblind-sham", action="store_true", help="\u00a71.93 D3; only via run_unblind.py"
+    )
     args = ap.parse_args()
     cfg = json.loads(args.config.read_text())
     root = Path(cfg["project_root"])
@@ -95,16 +100,21 @@ def main() -> int:
     out_dir = root / "results" / "context_rescaling"
     spec = DesignSpec()
     states = [g for g in SUPERCLUSTER_ORDER if g != spec.reference]
+    sfx = "_unblind" if args.unblind_sham else ""
+    if args.unblind_sham:  # §1.93 A: refuses unless run_unblind.py, clean, pinned, first look
+        guard.check(root, "cr_entry")
     with ledger.Run(
         root,
         "cr_entry",
         params={"unblind_sham": args.unblind_sham},
         config={"spec": spec.__dict__, "window_s": ENTRY_WINDOW_S, "states": states},
         data=[conv / "neural.pkl", conv / "features.pkl", conv / "labels.pkl"],
-        output=out_dir / "entry_eta.csv",
+        output=out_dir / f"entry_eta{sfx}.csv",
         experiment=cfg["experiment"],
         hash_cache=root / "work" / "hashes",
     ) as run:
+        if args.unblind_sham:
+            run.metrics["sham_output"] = False
         neural, feats, labels, ses, affine = load(conv)
         if not args.unblind_sham:  # sham post neural data stays unread
             ses = ses[~((ses.group == "sham") & (ses.phase == "post"))]
@@ -136,8 +146,10 @@ def main() -> int:
             print(f"{animal}: done", flush=True)
         eta_df = pd.concat(etas, ignore_index=True)
         mean_df = pd.concat(means, ignore_index=True)
-        eta_df.to_csv(out_dir / "entry_eta.csv", index=False, float_format="%.5g")
-        mean_df.to_csv(out_dir / "entry_state_means.csv", index=False, float_format="%.5g")
+        if args.unblind_sham:
+            run.metrics.update(sham_output=True, unblinded=True)  # next writes hold sham post
+        eta_df.to_csv(out_dir / f"entry_eta{sfx}.csv", index=False, float_format="%.5g")
+        mean_df.to_csv(out_dir / f"entry_state_means{sfx}.csv", index=False, float_format="%.5g")
         run.metrics.update(n_rows=len(eta_df), n_series=len(eta_df) // max(1, eta_df.t.nunique()))
     return 0
 

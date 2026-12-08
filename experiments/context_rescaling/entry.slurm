@@ -9,8 +9,8 @@
 #SBATCH --error=/scratch/gpfs/AFALKNER/jmig/glmhmm/logs/ctx_entry_%j.err
 #
 # context_rescaling: entry-triggered observed vs model decomposition (run_entry.py).
-# Sham post data stays blinded unless AN_ARGS=--unblind-sham (run once, for
-# the confirmatory tests; DECISIONS.md §1.2).
+# Sham post data stays blinded. Unblinded runs happen only inside
+# run_unblind.py (unblind_guard refuses a direct --unblind-sham; §1.93 A).
 #
 #   sbatch experiments/context_rescaling/entry.slurm
 

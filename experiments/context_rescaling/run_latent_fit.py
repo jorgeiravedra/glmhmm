@@ -559,9 +559,7 @@ def main() -> int:
     ap.add_argument(
         "--init", choices=("oracle", "diag"), help="warm start (§1.40 R2-init; model Ma only)"
     )
-    ap.add_argument(
-        "--unblind-sham", action="store_true", help="include sham post (§1.53; unblinding only)"
-    )
+    # no --unblind-sham: the latent step was dropped from unblinding (§1.91, §1.93 A3)
     a = ap.parse_args()
     if a.K == 1 and a.variant == "shared":
         print("K=1 shared is identical to K=1 free; nothing to do")
@@ -598,7 +596,7 @@ def main() -> int:
         experiment=cfg["experiment"],
         hash_cache=root / "work" / "hashes",
     ) as run:
-        ss, meta, spec = load_stack(cfg, a.unblind_sham)
+        ss, meta, spec = load_stack(cfg)
         if a.loao is not None:
             te_mask = (meta.animal == a.loao).to_numpy()
         else:

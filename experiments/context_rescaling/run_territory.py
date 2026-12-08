@@ -5,6 +5,10 @@
         --sim gain:0
 
 Real runs drop sham post sessions unless ``--unblind`` (run_unblind.py only).
+An unblinded run first passes the one-look guard (``unblind_guard.check``,
+key = animal; §1.93 A) and records ``metrics.sham_output``, which turns true
+just before the first write or print that can hold a sham post value.
+``--unblind`` with ``--sim`` is refused.
 Recovery (``--sim <scenario>:<seed>``) replaces the included populations'
 signals by the M0 fit plus phase-randomised residuals and a planted
 territory effect, re-residualised on the drift basis.
@@ -25,6 +29,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from experiments.context_rescaling import unblind_guard as guard
 from experiments.context_rescaling.convert import POPULATIONS
 from experiments.context_rescaling.design import DesignSpec
 from experiments.context_rescaling.latent import drift_design, residualise
@@ -50,12 +55,28 @@ TIME_SLOPE = -0.05  # fractional change of the drive per rank
 N_NULL = 20
 
 
-def to_tsessions(sessions, rows: pd.DataFrame, times: pd.DataFrame) -> list[TSession]:
-    """Attach territory, partner and centred recording rank to loaded sessions."""
+def select_sessions(ses: pd.DataFrame, unblind: bool, animal: str | None = None) -> pd.DataFrame:
+    """Usable sessions.csv rows (ok, valid labels); sham post only if ``unblind``."""
+    ses = ses[(ses.status == "ok") & ses.labels_valid.astype(bool)]
+    if animal is not None:
+        ses = ses[ses.animal == animal]
+    if not unblind:
+        ses = ses[~((ses.group == "sham") & (ses.phase == "post"))]
+    return ses
+
+
+def session_meta(rows: pd.DataFrame, times: pd.DataFrame) -> pd.DataFrame:
+    """``rows`` indexed by key with the true recording rank from session_times.csv."""
     k = ["animal", "phase", "day", "territory", "partner"]
     meta = rows.merge(times[[*k, "rank"]], on=k, how="left").set_index("key")
     if meta["rank"].isna().any():
         raise ValueError(f"no recording time for {list(meta.index[meta['rank'].isna()])}")
+    return meta
+
+
+def to_tsessions(sessions, rows: pd.DataFrame, times: pd.DataFrame) -> list[TSession]:
+    """Attach territory, partner and centred recording rank to loaded sessions."""
+    meta = session_meta(rows, times)
     out = []
     for s in sessions:
         m = meta.loc[s.key]
@@ -190,6 +211,13 @@ def analyse(
     return pd.DataFrame(rows)
 
 
+def unblind_check(root: Path, animal: str, scenario: str = "") -> None:
+    """Refuse an unblinded run unless the §1.93 A guard passes (no --sim with --unblind)."""
+    if scenario:
+        raise guard.UnblindRefusedError("--unblind with --sim is refused")
+    guard.check(root, "cr_territory", {"animal": animal})
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True, type=Path)
@@ -215,6 +243,8 @@ def main() -> int:
         raise ValueError(f"unknown scenario {scenario!r}")
     if scenario and a.animal not in SIM_ANIMALS:
         raise ValueError(f"recovery uses {SIM_ANIMALS}")
+    if a.unblind:
+        unblind_check(root, a.animal, scenario)
     sub = "sim" if scenario else ("real_unblind" if a.unblind else "real")
     sub += "_t2" if a.t2 else ""
     tag = f"{scenario}{sd}_{seed}_{a.animal}" if scenario else a.animal
@@ -242,10 +272,8 @@ def main() -> int:
         experiment=cfg["experiment"],
         hash_cache=root / "work" / "hashes",
     ) as run:
-        ses = pd.read_csv(conv / "sessions.csv")
-        ses = ses[(ses.status == "ok") & ses.labels_valid.astype(bool) & (ses.animal == a.animal)]
-        if not a.unblind:
-            ses = ses[~((ses.group == "sham") & (ses.phase == "post"))]
+        run.metrics["sham_output"] = False
+        ses = select_sessions(pd.read_csv(conv / "sessions.csv"), a.unblind, a.animal)
         inc = pd.read_csv(res / "per_population.csv")
         inc = inc[(inc.animal == a.animal) & inc.included.fillna(False).astype(bool)]
         pops = sorted(POPULATIONS.index(p) for p in inc.population)
@@ -260,6 +288,7 @@ def main() -> int:
         df.insert(1, "group", ses.group.iloc[0])
         df.insert(2, "sim", a.sim)
         out.parent.mkdir(parents=True, exist_ok=True)
+        run.metrics["sham_output"] = True  # first write that can hold sham post values
         df.to_csv(out, index=False)
         run.metrics.update(n_populations=len(pops), n_rows=len(df))
     cols = "^(population|phase|r2_t|d_gamma$|d_grp$|gamma_|kappa$)"

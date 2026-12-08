@@ -853,22 +853,33 @@ def permutation_test(
 
 
 def permutation_ci(
-    x: np.ndarray, y: np.ndarray, level: float = 0.95, statistic: str = "mean"
+    x: np.ndarray,
+    y: np.ndarray,
+    level: float = 0.95,
+    statistic: str = "mean",
+    alternative: str = "two-sided",
 ) -> tuple[float, float]:
     """Confidence interval for mean(x) - mean(y) by inverting the permutation test.
 
-    The interval holds the shifts d for which the two-sided test of
+    The interval holds the shifts d for which the test of
     H0: mean(x) - mean(y) = d is not rejected at 1 - level, found by bisection
     on each side of the observed difference. With few labellings the bounds
     are conservative and can be wide or unbounded (returned as +-inf).
+
+    ``alternative`` selects the test that is inverted: 'two-sided' (default)
+    gives a two-sided interval; 'greater' inverts the one-sided test of
+    x - y > d and returns (lower bound, +inf); 'less' returns (-inf, upper
+    bound).
     """
+    if alternative not in ("two-sided", "greater", "less"):
+        raise ValueError(f"unknown alternative {alternative!r}")
     x, y = np.asarray(x, float), np.asarray(y, float)
     a = 1.0 - level
     d0 = float(x.mean() - y.mean())
     span = 10.0 * (np.ptp(np.concatenate([x, y])) + 1e-12)
 
     def accept(d: float) -> bool:
-        return permutation_test(x, y, "two-sided", statistic, shift=d)["p"] > a
+        return permutation_test(x, y, alternative, statistic, shift=d)["p"] > a
 
     def edge(sign: float) -> float:
         lo, hi = d0, d0 + sign * span
@@ -879,7 +890,9 @@ def permutation_ci(
             lo, hi = (mid, hi) if accept(mid) else (lo, mid)
         return 0.5 * (lo + hi)
 
-    return edge(-1.0), edge(1.0)
+    lower = edge(-1.0) if alternative != "less" else -np.inf
+    upper = edge(1.0) if alternative != "greater" else np.inf
+    return lower, upper
 
 
 # ------------------------------------------- linear mixed model (REML) --
