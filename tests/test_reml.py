@@ -53,15 +53,17 @@ def test_zero_animal_variance_is_reported_as_zero_and_shift_invariant() -> None:
     assert r2["sigma2"] == pytest.approx(r["sigma2"], rel=1e-6)
 
 
-# Real layout and variance components (GDX rows of per_population.csv, 2026-12-06):
-# Q1 tl_sym: s2 = 1.36e-3, s_animal^2 = 8.84e-4, s_population^2 = 4.4e-5;
-# Q3a: s2 = 5.69e-3, s_animal^2 = 1.02e-3, s_population^2 = 1.1e-4.
-# Δu_bpool (§1.61), GDX rows of variants/drift/per_population.csv, 2026-12-06:
-# s2 = 3.59e-3, s_animal^2 = 3.7e-4, s_population^2 = 8.19e-4.
+# Real layout and variance components (re-derived on the re-uploaded data, 2026-12-07, §1.81;
+# reproduces the 2026-12-06 values exactly on the archived results):
+# Q1 tl_sym, GDX included rows of per_population.csv (n = 103):
+#   s2 = 1.43e-3, s_animal^2 = 8.70e-4, s_population^2 = 4.79e-5;
+# Q3a (Δu_behaviour): s2 = 5.93e-3, s_animal^2 = 1.04e-3, s_population^2 = 3e-10 (≈ 0);
+# Δu_bpool (§1.61), GDX rows of variants/drift/per_population.csv:
+#   s2 = 3.78e-3, s_animal^2 = 3.95e-4, s_population^2 = 7.44e-4.
 REAL = {
-    "q1": (1.36e-3, 8.84e-4, 4.4e-5),
-    "q3a": (5.69e-3, 1.02e-3, 1.1e-4),
-    "q3a_pool": (3.59e-3, 3.7e-4, 8.19e-4),
+    "q1": (1.43e-3, 8.70e-4, 4.79e-5),
+    "q3a": (5.93e-3, 1.04e-3, 3e-10),
+    "q3a_pool": (3.78e-3, 3.95e-4, 7.44e-4),
 }
 
 
