@@ -67,6 +67,18 @@ def phase_summary(df: pd.DataFrame) -> pd.DataFrame:
             row[f"gamma_{grp}_n"] = float(g[f"gamma_{grp}_n"][ok].median())
         row["gain_detected"] = bool(row["d_gamma"] > row["d_gamma_null_max"])
         row["grp_detected"] = bool(row["d_grp"] > row["d_grp_null_max"])
+        if "r2_same" in g:  # §1.86 B cross-territory transfer
+            nt = g.filter(regex=r"^d_terr_null_\d+$").mean(axis=0)
+            row["d_terr"] = float((g.r2_same - g.r2_cross).mean())
+            row["gain_recoverable"] = float((g.r2_cross_gain - g.r2_cross).mean())
+            row["shape_loss"] = float((g.r2_same - g.r2_cross_gain).mean())
+            row["d_terr_null_max"] = float(nt.max()) if len(nt) else np.nan
+            row["terr_detected"] = bool(row["d_terr"] > row["d_terr_null_max"])
+        if "d_delta" in g:  # §1.86 A power curve
+            nd2 = g.filter(regex=r"^d_delta_null_\d+$").mean(axis=0)
+            row["d_delta"] = float(g.d_delta.mean())
+            row["d_delta_null_max"] = float(nd2.max()) if len(nd2) else np.nan
+            row["delta_detected"] = bool(row["d_delta"] > row["d_delta_null_max"])
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -142,6 +154,49 @@ def sim_gates(ph: pd.DataFrame, ch: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
+def power_curve(ph: pd.DataFrame) -> pd.DataFrame:
+    """§1.86 A: T2 detection (pre) per planted reshaping size; MDR = smallest size >= 7/9."""
+    pre = ph[ph.phase == "pre"].assign(
+        size=lambda d: (
+            d.sim.str.split(":").str[0].str.extract(r"@(.*)$")[0].astype(float).fillna(0.0)
+        )
+    )
+    tab = (
+        pre.groupby("size")
+        .agg(
+            n=("delta_detected", "size"),
+            detected=("delta_detected", "sum"),
+            d_delta=("d_delta", "median"),
+            null_max=("d_delta_null_max", "median"),
+        )
+        .reset_index()
+    )
+    ok = tab[(tab["size"] > 0) & (tab.detected >= 7)]
+    tab["mdr"] = float(ok["size"].min()) if len(ok) else np.nan
+    return tab
+
+
+def transfer_check(ph: pd.DataFrame) -> pd.DataFrame:
+    """§1.86 B specificity: none/time runs with the transfer above its null (pre)."""
+    pre = ph[ph.phase == "pre"].assign(scenario=ph.sim.str.split(":").str[0])
+    out = []
+    for sc, g in pre.groupby("scenario"):
+        out.append(
+            dict(
+                scenario=sc,
+                n=len(g),
+                terr_detected=int(g.terr_detected.sum()),
+                d_terr=float(g.d_terr.median()),
+                gain_recoverable=float(g.gain_recoverable.median()),
+                shape_loss=float(g.shape_loss.median()),
+            )
+        )
+    t = pd.DataFrame(out)
+    spec = t[t.scenario.isin(["none", "time"])].terr_detected
+    t["specific"] = bool((spec <= 1).all())
+    return t
+
+
 def group_contrast(ch: pd.DataFrame) -> pd.DataFrame:
     """GDX - sham per metric: exact Welch permutation p (two-sided, Holm) and 95 % CI."""
     rows = []
@@ -179,21 +234,21 @@ def group_contrast(ch: pd.DataFrame) -> pd.DataFrame:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True, type=Path)
-    ap.add_argument("--set", choices=("sim", "real"), required=True)
+    ap.add_argument("--set", choices=("sim", "sim_t2", "real"), required=True)
     ap.add_argument("--unblind", action="store_true")
     a = ap.parse_args()
     cfg = json.loads(a.config.read_text())
     root = Path(cfg["project_root"])
     base = root / "results" / "context_rescaling" / "territory"
-    sub = "sim" if a.set == "sim" else ("real_unblind" if a.unblind else "real")
+    sub = a.set if a.set != "real" else ("real_unblind" if a.unblind else "real")
     paths = sorted((base / sub).glob("*.csv"))
-    if a.set == "sim":
+    if a.set.startswith("sim"):
         paths = [p for p in paths if p.stem.split("_")[1] in SEEDS]  # declared seeds
     with ledger.Run(
         root,
         "cr_territory_collect",
         params={"set": a.set, "unblind": a.unblind},
-        config={"section": "1.77", "gates": GATES if a.set == "sim" else {}},
+        config={"section": "1.86", "gates": GATES if a.set == "sim" else {}},
         data=paths,
         output=base / f"{sub}_summary.csv",
         experiment=cfg["experiment"],
@@ -212,6 +267,15 @@ def main() -> int:
             gates.to_csv(base / "sim_gates.csv", index=False)
             print(gates.to_string(index=False))
             run.metrics.update({f"pass_{r.gate}": bool(r.passed) for r in gates.itertuples()})
+            tc = transfer_check(ph)
+            tc.to_csv(base / "sim_transfer_check.csv", index=False)
+            print(tc.round(5).to_string(index=False))
+            run.metrics.update(transfer_specific=bool(tc.specific.iloc[0]))
+        elif a.set == "sim_t2":
+            pc = power_curve(ph)
+            pc.to_csv(base / "sim_t2_power.csv", index=False)
+            print(pc.round(5).to_string(index=False))
+            run.metrics.update(mdr=float(pc.mdr.iloc[0]))
         else:
             gc = group_contrast(ch)
             gc.to_csv(base / f"{sub}_groups.csv", index=False)

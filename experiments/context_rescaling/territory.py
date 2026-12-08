@@ -25,7 +25,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .shared import fit_pen
-from .suffstats import ALPHAS, Model, Stats, fit, select_alpha, sse, total
+from .suffstats import ALPHAS, Model, Stats, _moments, fit, fit_nested, select_alpha, sse, total
 
 KINDS = ("t0", "t1", "t2g")
 BEH_GROUPS = ("kinematic", "level", "onset")  # analysis.BEHAVIOUR
@@ -240,3 +240,62 @@ def null_labels(
                 lab[a.key], lab[b.key] = b.t, a.t
         out.append(lab)
     return out
+
+
+def cross_territory_transfer(
+    pp: TPopPhase, labels: Mapping[str, float] | None = None, alphas=ALPHAS
+) -> dict[str, float]:
+    """Held-out R² of same- vs other-territory filters, partner held out (§1.86 B).
+
+    For every test session (territory T, partner C, day d): M_same is fit on
+    territory T, partners != C, the other days; M_cross on the other
+    territory with the same partners and days (equal training size). Penalty by
+    inner leave-one-day-out. M_cross+gain refits a + b·ŷ_cross on M_same's
+    training sessions. R² is pooled over test sessions.
+    """
+
+    def lab(x: TSession) -> float:
+        return x.t if labels is None else labels[x.key]
+
+    def st(x: TSession) -> Stats:
+        return session_stats(x, pp.q, "m0", None)
+
+    days = sorted(pp.days)
+    e = {"same": 0.0, "cross": 0.0, "gain": 0.0}
+    sst = 0.0
+    for d in days:
+        train = [k for k in days if k != d]
+        for s in pp.days[d]:
+            T, C = lab(s), s.partner
+            parts = {}
+            for name, terr in (("same", T), ("cross", -T)):
+                per_day = [
+                    [st(x) for x in pp.days[k] if lab(x) == terr and x.partner != C] for k in train
+                ]
+                per_day = [total(v) for v in per_day if v]
+                parts[name] = per_day
+            if not parts["same"] or not parts["cross"]:
+                continue
+            m_same, m_cross = fit_nested(parts["same"], alphas), fit_nested(parts["cross"], alphas)
+            te = st(s)
+            e["same"] += sse(te, m_same)
+            e["cross"] += sse(te, m_cross)
+            h = hh = hy = sy = n = 0.0
+            for dstat in parts["same"]:
+                a1, a2, a3 = _moments(dstat, m_cross)
+                h, hh, hy, sy, n = h + a1, hh + a2, hy + a3, sy + dstat.sy, n + dstat.n
+            var = hh - h**2 / n
+            b = (hy - h * sy / n) / var if var > 0 else 0.0
+            a = (sy - b * h) / n
+            t1, t2, t3 = _moments(te, m_cross)
+            e["gain"] += float(
+                te.yy - 2 * a * te.sy - 2 * b * t3 + te.n * a**2 + 2 * a * b * t1 + b**2 * t2
+            )
+            sst += te.sst
+    if sst <= 0:
+        return {"r2_same": np.nan, "r2_cross": np.nan, "r2_cross_gain": np.nan}
+    return {
+        "r2_same": 1 - e["same"] / sst,
+        "r2_cross": 1 - e["cross"] / sst,
+        "r2_cross_gain": 1 - e["gain"] / sst,
+    }

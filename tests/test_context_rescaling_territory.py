@@ -182,3 +182,24 @@ def test_grouped_reshaping_detected_and_uniform_gain_not():
     assert r2g["t2g"] - r2g["t1"] < 0.002
     gg = tr.territory_gain(pg)
     assert all(abs(gg[f"gamma_{k}_n"] - 0.4) < 0.15 for k in tr.BEH_GROUPS)
+
+
+def test_cross_territory_transfer_separates_gain_and_shape():
+    """§1.86 B: none ≈ 0; a gain is mostly gain-recoverable; reshaping leaves shape loss."""
+    t0 = tr.cross_territory_transfer(_pp(_sessions(seed=13)))
+    assert abs(t0["r2_same"] - t0["r2_cross"]) < 0.01
+    tg = tr.cross_territory_transfer(_pp(_sessions(gamma=0.8, seed=13)))
+    loss = tg["r2_same"] - tg["r2_cross"]
+    assert loss > 0.02 and tg["r2_cross_gain"] - tg["r2_cross"] > 0.7 * loss
+    delta = np.random.default_rng(14).normal(size=NB)
+    ts = tr.cross_territory_transfer(_pp(_sessions(delta=delta, seed=13)))
+    assert ts["r2_same"] - ts["r2_cross_gain"] > 0.02
+
+
+def test_transfer_respects_relabelling():
+    ses = _sessions(gamma=0.8, seed=15)
+    pp = _pp(ses)
+    lab = tr.null_labels(ses, np.random.default_rng(1), 1)[0]
+    real = tr.cross_territory_transfer(pp)
+    null = tr.cross_territory_transfer(pp, lab)
+    assert (real["r2_same"] - real["r2_cross"]) > (null["r2_same"] - null["r2_cross"])
