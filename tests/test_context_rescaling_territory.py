@@ -131,3 +131,24 @@ def test_collector_detection_kappa_and_change():
     assert ch.dgamma_n.iloc[0] == pytest.approx(-0.2) and ch.n_valid.iloc[0] == 2
     gc = col.group_contrast(ch)
     assert set(gc.status) == {"blinded"}
+
+
+def test_tau_off_is_exactly_t1():
+    """§1.82: T2 with tau = inf has zero reshaping weights and T1's fit."""
+    pp = _pp(_sessions(seed=8))
+    days = sorted(pp.days)
+    a, m0 = tr.m0_fit(pp, days)
+    m1 = tr.ladder_fit(pp, days, "t1", a, m0.w)
+    m2 = tr.ladder_fit(pp, days, "t2", a, m0.w, float("inf"))
+    assert np.array_equal(m2.w[: len(m1.w)], m1.w) and not m2.w[len(m1.w) :].any()
+    st = pp.stats(1, "t2", m0.w)
+    from experiments.context_rescaling.suffstats import sse
+
+    assert sse(st, m2) == pytest.approx(sse(pp.stats(1, "t1", m0.w), m1), rel=1e-10)
+
+
+def test_null_reshaping_cost_shrinks_with_off_option():
+    """With 'off' on the grid, an absent reshaping costs (almost) no held-out R²."""
+    pp = _pp(_sessions(seed=9, noise=3.0))
+    r2 = tr.lodo_ladder(pp)
+    assert r2["t2"] - r2["t1"] > -0.002

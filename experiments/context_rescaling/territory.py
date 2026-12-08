@@ -22,10 +22,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .shared import TAUS, fit_pen
+from .shared import fit_pen
 from .suffstats import ALPHAS, Model, Stats, fit, select_alpha, sse, total
 
 KINDS = ("t0", "t1", "t2")
+# T2 reshaping penalty multipliers; inf = block off (T2 reduces to T1), §1.82
+TAUS = (1.0, 4.0, 16.0, 64.0, 256.0, 1024.0, float("inf"))
 N_EXTRA = {"t0": 2, "t1": 3, "t2": 3}
 GAMMA_COL = 2  # position of t·h0 among the extra columns
 H_COL = 0
@@ -119,7 +121,13 @@ def m0_fit(pp: TPopPhase, train: Sequence[int], alphas=ALPHAS) -> tuple[float, M
 
 
 def ladder_fit(pp: TPopPhase, train, kind, alpha, w0, tau=1.0, labels=None) -> Model:
-    """Fit model ``kind`` on ``train`` days with M0 weights ``w0`` giving h0."""
+    """Fit model ``kind`` on ``train`` days with M0 weights ``w0`` giving h0.
+
+    T2 with tau = inf is T1 with zero weights on the t ⊙ X_B block (§1.82).
+    """
+    if kind == "t2" and np.isinf(tau):
+        m = ladder_fit(pp, train, "t1", alpha, w0, 1.0, labels)
+        return Model(w=np.concatenate([m.w, np.zeros(int(pp.B.sum()))]), c=m.c, alpha=m.alpha)
     tr = total(pp.stats(d, kind, w0, labels) for d in train)
     return fit_pen(tr, penalty(pp.P, kind, alpha, int(pp.B.sum()), tau))
 
