@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Collect territory gain / reshaping results (DECISIONS §1.77).
+"""Collect territory gain / grouped reshaping results (DECISIONS §1.77, §1.84).
 
     python experiments/context_rescaling/run_territory_collect.py \\
         --config experiments/context_rescaling/config.json --set sim|real [--unblind]
@@ -33,11 +33,11 @@ from glmhmm import ledger  # noqa: E402
 from glmhmm.evaluate import permutation_ci, permutation_test  # noqa: E402
 
 GATES = {
-    "none": "gain detected (pre) <= 1/9 and |median gamma_n| <= 0.05",
-    "gain": "gain detected (pre) >= 7/9 and median gamma_n in [0.20, 0.40]",
-    "reshape": "reshaping detected (pre) >= 7/9 and |median gamma_n| <= 0.05",
+    "none": "gain detected (pre) <= 1/9 and |median gamma_n| <= 0.05; grouped <= 1/9",
+    "gain": "gain detected (pre) >= 7/9 and median gamma_n in [0.20, 0.40]; grouped <= 1/9",
+    "group": "grouped detected (pre) >= 7/9 and level - kinematic gain > 0 in >= 8/9",
     "loss": "dgamma_n < 0 in 9/9",
-    "time": "with r·h0: gain detected (pre) <= 1/9 and |median gamma_n| <= 0.05",
+    "time": "with r·h0: gain detected (pre) <= 1/9, |median gamma_n| <= 0.05; grouped <= 1/9",
 }
 SEEDS = ("0", "1", "2")
 
@@ -48,34 +48,36 @@ def phase_summary(df: pd.DataFrame) -> pd.DataFrame:
     keys = ["animal", "group", "sim", "phase"]
     for k, g in df.groupby(keys, dropna=False):
         ng = g.filter(regex=r"^d_gamma_null_\d+$").mean(axis=0)
-        nd = g.filter(regex=r"^d_delta_null_\d+$").mean(axis=0)
+        nd = g.filter(regex=r"^d_grp_null_\d+$").mean(axis=0)
         ok = g.kappa >= KAPPA_MIN
         row = dict(zip(keys, k, strict=True)) | {
             "n_pops": len(g),
             "d_gamma": float(g.d_gamma.mean()),
             "d_gamma_null_max": float(ng.max()) if len(ng) else np.nan,
-            "d_delta": float(g.d_delta.mean()),
-            "d_delta_null_max": float(nd.max()) if len(nd) else np.nan,
+            "d_grp": float(g.d_grp.mean()),
+            "d_grp_null_max": float(nd.max()) if len(nd) else np.nan,
             "gamma_n": float(g.gamma_n[ok].median()),
             "gamma_n_notime": float(g.gamma_n_notime[g.kappa_notime >= KAPPA_MIN].median()),
             "n_valid": int(ok.sum()),
             "r2_m0": float(g.r2_m0.mean()),
             "r2_t1": float(g.r2_t1.mean()),
-            "behav_share_delta": float(g.d_delta.mean() / g.r2_m0.mean()),
+            "behav_share_grp": float(g.d_grp.mean() / g.r2_m0.mean()),
         }
+        for grp in ("kinematic", "level", "onset"):
+            row[f"gamma_{grp}_n"] = float(g[f"gamma_{grp}_n"][ok].median())
         row["gain_detected"] = bool(row["d_gamma"] > row["d_gamma_null_max"])
-        row["reshape_detected"] = bool(row["d_delta"] > row["d_delta_null_max"])
+        row["grp_detected"] = bool(row["d_grp"] > row["d_grp_null_max"])
         rows.append(row)
     return pd.DataFrame(rows)
 
 
 def change(df: pd.DataFrame) -> pd.DataFrame:
-    """Per (animal, sim): post - pre of gamma_n (kappa-valid in both) and of mean ΔR²_δ."""
+    """Per (animal, sim): post - pre of gamma_n (kappa-valid in both) and of mean ΔR²_grp."""
     rows = []
     for (animal, sim), g in df.groupby(["animal", "sim"], dropna=False):
         w = g.pivot(index="population", columns="phase", values="gamma_n")
         k = g.pivot(index="population", columns="phase", values="kappa")
-        dd = g.pivot(index="population", columns="phase", values="d_delta")
+        dd = g.pivot(index="population", columns="phase", values="d_grp")
         if "post" not in w or "pre" not in w:
             continue
         ok = w.notna().all(axis=1) & (k["pre"] >= KAPPA_MIN) & (k["post"] >= KAPPA_MIN)
@@ -87,33 +89,53 @@ def change(df: pd.DataFrame) -> pd.DataFrame:
                 sim=sim,
                 dgamma_n=float((w["post"] - w["pre"])[ok].median()),
                 n_valid=int(ok.sum()),
-                dd_delta=float((dd["post"] - dd["pre"])[both].mean()),
+                dd_grp=float((dd["post"] - dd["pre"])[both].mean()),
             )
         )
     return pd.DataFrame(rows)
 
 
 def sim_gates(ph: pd.DataFrame, ch: pd.DataFrame) -> pd.DataFrame:
-    """Declared §1.77 gates over the 9 runs of each scenario."""
+    """Declared §1.77/§1.84 gates over the 9 runs of each scenario."""
     ph = ph.assign(scenario=ph.sim.str.split(":").str[0])
     pre = ph[ph.phase == "pre"]
     out = []
 
-    def add(gate, n, count, passed, median=np.nan):
+    def add(gate, n, count, passed, median=np.nan, grouped=np.nan):
         out.append(
-            dict(gate=gate, rule=GATES[gate], n=n, count=count, median=median, passed=passed)
+            dict(
+                gate=gate,
+                rule=GATES[gate],
+                n=n,
+                count=count,
+                median=median,
+                grouped_detected=grouped,
+                passed=passed,
+            )
         )
 
     for sc in ("none", "time"):
         g = pre[pre.scenario == sc]
-        k, med = int(g.gain_detected.sum()), float(g.gamma_n.median())
-        add(sc, len(g), k, k <= 1 and abs(med) <= 0.05, med)
+        k, med, kg = (
+            int(g.gain_detected.sum()),
+            float(g.gamma_n.median()),
+            int(g.grp_detected.sum()),
+        )
+        add(sc, len(g), k, k <= 1 and abs(med) <= 0.05 and kg <= 1, med, kg)
     g = pre[pre.scenario == "gain"]
-    k, med = int(g.gain_detected.sum()), float(g.gamma_n.median())
-    add("gain", len(g), k, k >= 7 and 0.20 <= med <= 0.40, med)
-    g = pre[pre.scenario == "reshape"]
-    k, med = int(g.reshape_detected.sum()), float(g.gamma_n.median())
-    add("reshape", len(g), k, k >= 7 and abs(med) <= 0.05, med)
+    k, med, kg = int(g.gain_detected.sum()), float(g.gamma_n.median()), int(g.grp_detected.sum())
+    add("gain", len(g), k, k >= 7 and 0.20 <= med <= 0.40 and kg <= 1, med, kg)
+    g = pre[pre.scenario == "group"]
+    kg = int(g.grp_detected.sum())
+    k = int((g.gamma_level_n - g.gamma_kinematic_n > 0).sum())
+    add(
+        "group",
+        len(g),
+        k,
+        kg >= 7 and k >= 8,
+        float((g.gamma_level_n - g.gamma_kinematic_n).median()),
+        kg,
+    )
     c = ch[ch.sim.str.startswith("loss:")]
     k = int((c.dgamma_n < 0).sum())
     add("loss", len(c), k, k == 9 and len(c) == 9, float(c.dgamma_n.median()))
@@ -124,7 +146,7 @@ def group_contrast(ch: pd.DataFrame) -> pd.DataFrame:
     """GDX - sham per metric: exact Welch permutation p (two-sided, Holm) and 95 % CI."""
     rows = []
     v = ch.set_index("animal")
-    for name in ("dgamma_n", "dd_delta"):
+    for name in ("dgamma_n", "dd_grp"):
         x = v.loc[v.group == "gdx", name].dropna().to_numpy()
         y = v.loc[v.group == "sham", name].dropna().to_numpy()
         if len(y) < 2:

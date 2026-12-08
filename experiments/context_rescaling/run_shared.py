@@ -79,7 +79,9 @@ def load_sessions(conv: Path, rows: pd.DataFrame, spec: DesignSpec) -> list[Sess
             str(r.partner),
         )
         B = np.isin(groups, BEHAVIOUR)
-        out.append(Session(r.key, r.phase, int(r.day), X, Y, shared_levels(Y), B))
+        out.append(
+            Session(r.key, r.phase, int(r.day), X, Y, shared_levels(Y), B, np.asarray(groups))
+        )
     del neural
     return out
 

@@ -65,6 +65,7 @@ class Session:
     Y: np.ndarray  # (T, Q)
     S: np.ndarray  # (T, R) shared level per region
     B: np.ndarray  # (P,) bool, behaviour columns
+    groups: np.ndarray | None = None  # (P,) filter group per column (territory §1.84)
     cache: dict = field(default_factory=dict)
 
     def build_cache(self) -> None:

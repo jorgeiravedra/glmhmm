@@ -7,7 +7,9 @@ cage) and r the session's centred recording rank within its day:
   days' M0 fit (h0 and r·h0 unpenalised);
 - T1: T0 + t·h0 (territory gain, unpenalised);
 - T2: T1 + t ⊙ X_B (territory reshaping, penalty τ·alpha with τ chosen by
-  inner leave-one-day-out).
+  inner leave-one-day-out; dropped from new runs after failing its gate, §1.83);
+- T2g: T0 + t·h_g for each behaviour filter group g (kinematic, level, onset),
+  h_g = X_{B_g} w0_{B_g}, all unpenalised: reshaping between groups (§1.84).
 
 t and r are constant within a session, so every added column is a linear
 map of X: Z = X M with M built from w0, t and r. The statistics of Z follow
@@ -25,10 +27,11 @@ import numpy as np
 from .shared import fit_pen
 from .suffstats import ALPHAS, Model, Stats, fit, select_alpha, sse, total
 
-KINDS = ("t0", "t1", "t2")
+KINDS = ("t0", "t1", "t2g")
+BEH_GROUPS = ("kinematic", "level", "onset")  # analysis.BEHAVIOUR
 # T2 reshaping penalty multipliers; inf = block off (T2 reduces to T1), §1.82
 TAUS = (1.0, 4.0, 16.0, 64.0, 256.0, 1024.0, float("inf"))
-N_EXTRA = {"t0": 2, "t1": 3, "t2": 3}
+N_EXTRA = {"t0": 2, "t1": 3, "t2": 3, "t2g": 2 + len(BEH_GROUPS)}
 GAMMA_COL = 2  # position of t·h0 among the extra columns
 H_COL = 0
 
@@ -46,6 +49,7 @@ class TSession:
     X: np.ndarray
     Y: np.ndarray
     B: np.ndarray
+    G: np.ndarray | None = None  # filter group per column (needed for T2g)
 
     def __post_init__(self) -> None:
         """Cache X'X, X'1, X'Y, 1'Y and Y'Y (NaN columns of Y as zeros)."""
@@ -58,10 +62,24 @@ class TSession:
         return bool(np.isfinite(self.Y[:, q]).all())
 
 
-def design_map(P: int, B: np.ndarray, kind: str, w0: np.ndarray, t: float, r: float) -> np.ndarray:
-    """M with Z = X M for model ``kind`` (columns: X, h0, r·h0[, t·h0][, t·X_B])."""
+def design_map(
+    P: int,
+    B: np.ndarray,
+    kind: str,
+    w0: np.ndarray,
+    t: float,
+    r: float,
+    G: np.ndarray | None = None,
+) -> np.ndarray:
+    """M with Z = X M (columns: X, h0, r·h0[, t·h0][, t·X_B][, t·h_g per group])."""
     wb = np.where(B, w0, 0.0)
     cols = [np.eye(P), wb[:, None], r * wb[:, None]]
+    if kind == "t2g":
+        if G is None:
+            raise ValueError("T2g needs the filter group of every column")
+        for g in BEH_GROUPS:
+            cols.append(t * np.where(B & (G == g), w0, 0.0)[:, None])
+        return np.hstack(cols)
     if kind in ("t1", "t2"):
         cols.append(t * wb[:, None])
     if kind == "t2":
@@ -76,7 +94,7 @@ def session_stats(
     n = float(len(s.X))
     if kind == "m0":
         return Stats(n, s.sX, s.XX, s.XY[:, q], float(s.sY[q]), float(s.YY[q]))
-    M = design_map(s.X.shape[1], s.B, kind, w0, s.t if t is None else t, s.r)
+    M = design_map(s.X.shape[1], s.B, kind, w0, s.t if t is None else t, s.r, s.G)
     return Stats(n, M.T @ s.sX, M.T @ s.XX @ M, M.T @ s.XY[:, q], float(s.sY[q]), float(s.YY[q]))
 
 
@@ -184,7 +202,12 @@ def territory_gain(pp: TPopPhase, alphas=ALPHAS) -> dict[str, float]:
     v = m.w[: pp.P][B] + m.w[pp.P + H_COL] * w0
     kappa = float(v @ C @ w0) / float(w0 @ C @ w0)
     gamma = float(m.w[pp.P + GAMMA_COL])
-    return {"gamma": gamma, "kappa": kappa, "gamma_n": gamma / kappa, "alpha": a}
+    out = {"gamma": gamma, "kappa": kappa, "gamma_n": gamma / kappa, "alpha": a}
+    if next(iter(pp.days.values()))[0].G is not None:
+        mg = ladder_fit(pp, days, "t2g", a, m0.w)
+        for i, g in enumerate(BEH_GROUPS):
+            out[f"gamma_{g}_n"] = float(mg.w[pp.P + 2 + i]) / kappa
+    return out
 
 
 def null_labels(

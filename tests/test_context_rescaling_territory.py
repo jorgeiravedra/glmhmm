@@ -7,10 +7,13 @@ from experiments.context_rescaling import territory as tr
 from experiments.context_rescaling.suffstats import Stats
 
 P, NB, T = 12, 8, 800
+G = np.array(["kinematic"] * 3 + ["level"] * 3 + ["onset"] * 2 + ["territory"] * 4)
 PARTNERS = ("balbc", "cdf", "cdm")
 
 
-def _sessions(gamma=0.0, delta=None, time_slope=0.0, seed=0, noise=1.0, rank_tilt=False):
+def _sessions(
+    gamma=0.0, delta=None, time_slope=0.0, seed=0, noise=1.0, rank_tilt=False, group_c=0.0
+):
     """3 days x 3 partners x 2 territories; y = drive (1 + gamma t + slope r) + t X_B delta + e."""
     rng = np.random.default_rng(seed)
     B = np.arange(P) < NB
@@ -30,9 +33,12 @@ def _sessions(gamma=0.0, delta=None, time_slope=0.0, seed=0, noise=1.0, rank_til
             y = X[:, ~B] @ w[~B] + drive * (1 + gamma * t + time_slope * r)
             if delta is not None:
                 y = y + t * X[:, B] @ delta
+            if group_c:
+                lvl, kin = B & (G == "level"), B & (G == "kinematic")
+                y = y + t * group_c * (X[:, lvl] @ w[lvl] - X[:, kin] @ w[kin])
             y = y + noise * rng.normal(size=T)
             key = f"a_d{d}_intact-{terr}-{p}_t{i}"
-            out.append(tr.TSession(key, "pre", d, p, t, r, X, y[:, None], B))
+            out.append(tr.TSession(key, "pre", d, p, t, r, X, y[:, None], B, G))
     return out
 
 
@@ -60,7 +66,7 @@ def test_gain_recovered_and_null_flat(gamma):
     pp = _pp(_sessions(gamma=gamma, seed=3))
     g = tr.territory_gain(pp)
     assert abs(g["gamma_n"] - gamma) < 0.06
-    r2 = tr.lodo_ladder(pp)
+    r2 = tr.lodo_ladder(pp, ("m0", "t0", "t1", "t2", "t2g"))
     if gamma:
         assert r2["t1"] - r2["t0"] > 0.005
     else:
@@ -75,11 +81,11 @@ def test_time_trend_does_not_leak_into_gamma():
 def test_reshaping_detected_by_t2_only():
     delta = np.random.default_rng(55).normal(size=NB) * 0.5
     pp = _pp(_sessions(delta=delta, seed=5))
-    r2 = tr.lodo_ladder(pp)
+    r2 = tr.lodo_ladder(pp, ("m0", "t0", "t1", "t2", "t2g"))
     assert r2["t2"] - r2["t1"] > 0.01
     assert abs(tr.territory_gain(pp)["gamma_n"]) < 0.06
     pp0 = _pp(_sessions(seed=5))
-    r0 = tr.lodo_ladder(pp0)
+    r0 = tr.lodo_ladder(pp0, ("m0", "t0", "t1", "t2"))
     assert r0["t2"] - r0["t1"] < 0.002
 
 
@@ -105,10 +111,11 @@ def _rows(sim, phase, gamma_n, d_gamma, null, kappa=0.8, d_delta=0.0, pops=3, gr
     out = []
     for i in range(pops):
         r = dict(animal="A", group=group, sim=sim, population=f"p{i}", phase=phase)
-        r |= dict(d_gamma=d_gamma, d_delta=d_delta, gamma_n=gamma_n, kappa=kappa)
+        r |= dict(d_gamma=d_gamma, d_grp=d_delta, gamma_n=gamma_n, kappa=kappa)
+        r |= {f"gamma_{g}_n": gamma_n for g in ("kinematic", "level", "onset")}
         r |= dict(gamma_n_notime=gamma_n, kappa_notime=kappa, r2_m0=0.1, r2_t1=0.1)
         r |= {f"d_gamma_null_{j:02d}": null for j in range(3)}
-        r |= {f"d_delta_null_{j:02d}": null for j in range(3)}
+        r |= {f"d_grp_null_{j:02d}": null for j in range(3)}
         out.append(r)
     return out
 
@@ -150,5 +157,28 @@ def test_tau_off_is_exactly_t1():
 def test_null_reshaping_cost_shrinks_with_off_option():
     """With 'off' on the grid, an absent reshaping costs (almost) no held-out R²."""
     pp = _pp(_sessions(seed=9, noise=3.0))
-    r2 = tr.lodo_ladder(pp)
+    r2 = tr.lodo_ladder(pp, ("m0", "t0", "t1", "t2", "t2g"))
     assert r2["t2"] - r2["t1"] > -0.002
+
+
+def test_t2g_design_matches_explicit_group_columns():
+    s = _sessions(seed=10)[0]
+    w0 = np.random.default_rng(11).normal(size=P)
+    h0 = s.X[:, s.B] @ w0[s.B]
+    hg = [s.X @ np.where(s.B & (G == g), w0, 0.0) for g in tr.BEH_GROUPS]
+    Z = np.column_stack([s.X, h0, s.r * h0, *(s.t * h for h in hg)])
+    st = tr.session_stats(s, 0, "t2g", w0)
+    np.testing.assert_allclose(st.xx, Z.T @ Z, rtol=1e-10, atol=1e-8)
+
+
+def test_grouped_reshaping_detected_and_uniform_gain_not():
+    pp = _pp(_sessions(group_c=0.6, seed=12))
+    r2 = tr.lodo_ladder(pp, ("m0", "t0", "t1", "t2g"))
+    assert r2["t2g"] - r2["t1"] > 0.005
+    g = tr.territory_gain(pp)
+    assert g["gamma_level_n"] - g["gamma_kinematic_n"] > 0.8
+    pg = _pp(_sessions(gamma=0.4, seed=12))
+    r2g = tr.lodo_ladder(pg, ("m0", "t0", "t1", "t2g"))
+    assert r2g["t2g"] - r2g["t1"] < 0.002
+    gg = tr.territory_gain(pg)
+    assert all(abs(gg[f"gamma_{k}_n"] - 0.4) < 0.15 for k in tr.BEH_GROUPS)

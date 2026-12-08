@@ -42,9 +42,9 @@ from glmhmm import ledger
 
 SIM_ANIMALS = ("R157", "L178", "m3752")  # §1.4 recovery mice
 CONV_FILES = ("sessions.csv", "neural.pkl", "features.pkl", "labels.pkl")  # ledger inputs
-SCENARIOS = ("none", "gain", "reshape", "loss", "time")
+SCENARIOS = ("none", "gain", "group", "loss", "time")  # §1.84: group replaces reshape
 GAMMA_N = 0.30
-RESHAPE_SD = 0.30
+GROUP_C = 0.40  # §1.84: y += t · GROUP_C · (h_level - h_kinematic)
 TIME_SLOPE = -0.05  # fractional change of the drive per rank
 N_NULL = 20
 
@@ -60,7 +60,18 @@ def to_tsessions(sessions, rows: pd.DataFrame, times: pd.DataFrame) -> list[TSes
         m = meta.loc[s.key]
         t = 0.5 if m.territory == "home" else -0.5
         out.append(
-            TSession(s.key, s.phase, s.day, m.partner, t, float(m["rank"]) - 3.5, s.X, s.Y, s.B)
+            TSession(
+                s.key,
+                s.phase,
+                s.day,
+                m.partner,
+                t,
+                float(m["rank"]) - 3.5,
+                s.X,
+                s.Y,
+                s.B,
+                s.groups,
+            )
         )
     return out
 
@@ -76,13 +87,15 @@ def pop_phase(sessions: list[TSession], q: int, phase: str) -> TPopPhase | None:
 
 def without_rank(sessions: list[TSession]) -> list[TSession]:
     """Copies with r = 0 (r·h0 becomes a dead column): the no-time sensitivity."""
-    return [TSession(s.key, s.phase, s.day, s.partner, s.t, 0.0, s.X, s.Y, s.B) for s in sessions]
+    return [
+        TSession(s.key, s.phase, s.day, s.partner, s.t, 0.0, s.X, s.Y, s.B, s.G) for s in sessions
+    ]
 
 
 def simulate(
     sessions: list[TSession], pops: list[int], scenario: str, seed: int, aidx: int, fs: float
 ) -> list[TSession]:
-    """Sessions with Y[:, q] of ``pops`` replaced by the §1.77 recovery simulation."""
+    """Sessions with Y[:, q] of ``pops`` replaced by the §1.77/§1.84 recovery simulation."""
     Ynew = {s.key: s.Y.copy() for s in sessions}
     for pi, ph in enumerate(("pre", "post")):
         for q in pops:
@@ -92,15 +105,9 @@ def simulate(
             _, m0 = m0_fit(pp, sorted(pp.days))
             ses = [s for d in sorted(pp.days) for s in pp.days[d]]
             B = ses[0].B
-            rng = np.random.default_rng([seed, aidx, 177, pi, q])
-            delta = np.zeros(int(B.sum()))
-            if scenario == "reshape":
-                w0 = m0.w[B]
-                delta = rng.normal(size=w0.size)
-                delta -= (delta @ w0) / (w0 @ w0) * w0
-                xd = np.concatenate([s.X[:, B] @ delta for s in ses])
-                h = np.concatenate([s.X[:, B] @ w0 for s in ses])
-                delta *= RESHAPE_SD * h.std() / xd.std()
+            G = ses[0].G
+            wg = {g: np.where(B & (G == g), m0.w, 0.0) for g in ("level", "kinematic")}
+            c = GROUP_C if scenario == "group" else 0.0
             gamma = {"gain": GAMMA_N, "loss": GAMMA_N if ph == "pre" else 0.0}.get(scenario, 0.0)
             slope = TIME_SLOPE if scenario == "time" else 0.0
             for k, s in enumerate(ses):
@@ -108,10 +115,11 @@ def simulate(
                 base = m0.c + s.X @ m0.w
                 eps = phase_randomise(s.Y[:, q] - base, r)
                 h = s.X[:, B] @ m0.w[B]
-                y = base + h * (gamma * s.t + slope * s.r) + s.t * (s.X[:, B] @ delta) + eps
+                hg = s.X @ wg["level"] - s.X @ wg["kinematic"]
+                y = base + h * (gamma * s.t + slope * s.r) + s.t * c * hg + eps
                 Ynew[s.key][:, q] = residualise(y[:, None], drift_design(len(y), fs))[:, 0]
     return [
-        TSession(s.key, s.phase, s.day, s.partner, s.t, s.r, s.X, Ynew[s.key], s.B)
+        TSession(s.key, s.phase, s.day, s.partner, s.t, s.r, s.X, Ynew[s.key], s.B, s.G)
         for s in sessions
     ]
 
@@ -132,12 +140,12 @@ def analyse(sessions: list[TSession], pops: list[int], n_null: int, seed: int) -
             r2 = lodo_ladder(pp)
             row = {"population": POPULATIONS[q], "phase": ph, "n_days": len(pp.days)}
             row |= {f"r2_{k}": v for k, v in r2.items()}
-            row["d_gamma"], row["d_delta"] = r2["t1"] - r2["t0"], r2["t2"] - r2["t1"]
+            row["d_gamma"], row["d_grp"] = r2["t1"] - r2["t0"], r2["t2g"] - r2["t1"]
             for i, lab in enumerate(labels):
                 lab_q = {s.key: lab[s.key] for d in pp.days.values() for s in d}
-                n = lodo_ladder(pp, ("t0", "t1", "t2"), lab_q)
+                n = lodo_ladder(pp, ("t0", "t1", "t2g"), lab_q)
                 row[f"d_gamma_null_{i:02d}"] = n["t1"] - n["t0"]
-                row[f"d_delta_null_{i:02d}"] = n["t2"] - n["t1"]
+                row[f"d_grp_null_{i:02d}"] = n["t2g"] - n["t1"]
             row |= territory_gain(pp)
             g = territory_gain(pop_phase(norank, q, ph))
             row["gamma_n_notime"], row["kappa_notime"] = g["gamma_n"], g["kappa"]
@@ -171,9 +179,9 @@ def main() -> int:
         "cr_territory",
         params={"animal": a.animal, "sim": a.sim, "nulls": a.nulls, "unblind": a.unblind},
         config={
-            "section": "1.77",
+            "section": "1.84",
             "gamma_n": GAMMA_N,
-            "reshape_sd": RESHAPE_SD,
+            "group_c": GROUP_C,
             "time_slope": TIME_SLOPE,
             "variant": "drift",
         },
@@ -203,7 +211,7 @@ def main() -> int:
         out.parent.mkdir(parents=True, exist_ok=True)
         df.to_csv(out, index=False)
         run.metrics.update(n_populations=len(pops), n_rows=len(df))
-    cols = "^(population|phase|r2_t|d_gamma$|d_delta$|gamma_n|kappa$)"
+    cols = "^(population|phase|r2_t|d_gamma$|d_grp$|gamma_|kappa$)"
     print(df.filter(regex=cols).round(4).to_string())
     return 0
 
