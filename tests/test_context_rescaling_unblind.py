@@ -31,11 +31,13 @@ def test_steps_order_and_guarded_fits() -> None:
     assert guards == [None, "primary", "ctxmatch", "drift", "drift_ctxmatch"] + [None] * 4 + [
         "latent",
         "shared",
+        "territory",
     ]
     assert s[1][1] == ["run_analysis.py", "--unblind-sham", "--workers", "4"]
     assert s[3][1][-2:] == ["--variant", "drift"] and "--context-matched" in s[4][1]
     assert s[6][1] == ["run_sensitivity.py", "--source", "drift"]
     assert s[8][1] == ["run_tests.py"] and s[9][1] == [ru.LATENT] and s[10][1] == [ru.SHARED]
+    assert s[11][1] == [ru.TERRITORY]
 
 
 def test_latent_guard_and_task_list(tmp_path) -> None:
@@ -136,3 +138,17 @@ def test_shared_guard(tmp_path) -> None:
     assert ru.prior_unblinded(tmp_path, "shared") == []
     row("b", params={"unblind": True})
     assert ru.prior_unblinded(tmp_path, "shared") == ["b"]
+
+
+def test_territory_guard(tmp_path) -> None:
+    """§1.86 C: a successful unblinded cr_territory row blocks a second unblinded run."""
+
+    def row(name, **kw):
+        r = dict(run_id=name, stage="cr_territory", status="ok", experiment="context_rescaling")
+        (tmp_path / f"{name}_cr_territory.json").write_text(json.dumps(r | kw))
+
+    row("a", params={"unblind": False})
+    assert ru.prior_unblinded(tmp_path, "territory") == []
+    row("b", params={"unblind": True})
+    assert ru.prior_unblinded(tmp_path, "territory") == ["b"]
+    assert ru.prior_unblinded(tmp_path, "shared") == []
